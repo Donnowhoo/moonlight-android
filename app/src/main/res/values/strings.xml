@@ -341,7 +341,9 @@
     <string-array name="shortcut_group_names"><item>Editing</item><item>Navigation / F2</item><item>Modifiers</item><item>Korean</item><item>System</item><item>Tablet → PC</item></string-array>
     <string-array name="shortcut_group_values"><item>edit</item><item>navigation</item><item>modifiers</item><item>korean</item><item>system</item><item>clipboard</item></string-array>
     <string name="touch_work_gestures">Touch-only work gestures</string>
-    <string name="touch_work_gestures_summary">Tap once to left-click. Move one finger to aim. Keep it down and tap once with another finger to right-click, or slide the second finger to drag. Lift and reposition only the second finger to keep dragging. Lift the first to release. To scroll, put two fingers down together and slide both up or down. Three fingers move the middle button or tap to open the keyboard. Turn off to restore original gestures. Hold three fingers still for 0.4 seconds and swipe together. Left copies, right pastes, up selects all and down undoes on the remote PC.</string>
+    <string name="touch_work_gestures_summary">Tap once to left-click. Move one finger to aim. Keep it down and tap once with another finger to right-click, or slide the second finger to drag. Lift and reposition only the second finger to keep dragging. Lift the first to release. To scroll, put two fingers down together and slide both up or down. Three fingers move the middle button or tap to open the keyboard. Turn off to restore original gestures. Hold three fingers still for 0.4 seconds and swipe together. Left copies, right pastes, up selects all and down undoes on the remote PC. To check for system conflicts, select Test touch on the shortcut bar. Finger gestures stay local during this test.</string>
+    <string name="touch_probe">Test touch</string>
+    <string name="touch_probe_result">%1$d fingers  ·  %2$s  ·  Tap to exit</string>
     <string name="touch_scroll_percent">Two-finger scroll sensitivity</string>
     <string name="touch_scroll_hint">Default is 100%. Swipe faster to travel farther, then coast to a stop. Touch again to stop immediately.</string>
 </resources>

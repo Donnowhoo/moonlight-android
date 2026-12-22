@@ -22,6 +22,7 @@ import android.widget.Toast;
 import com.limelight.R;
 import com.limelight.binding.input.ClipboardText;
 import com.limelight.binding.input.ShortcutController;
+import com.limelight.binding.input.FingerGestureController;
 import com.limelight.preferences.PreferenceConfiguration;
 import java.util.HashMap;
 import java.util.Map;
@@ -38,14 +39,14 @@ public final class ShortcutBar extends LinearLayout {
     private final Button fold;
     private final Button progress;
     private final Button release;
-    private boolean collapsed;
+    private boolean collapsed, testing;
     private float positionX, positionY;
     private final ViewTreeObserver.OnGlobalLayoutListener layoutListener = this::place;
     private AlertDialog confirmation;
     private ClipboardText confirmedText;
 
     public ShortcutBar(Activity activity, FrameLayout parent, ShortcutController controller,
-                       PreferenceConfiguration config, Runnable keyboard) {
+                       PreferenceConfiguration config, Runnable keyboard, FingerGestureController gestures) {
         super(activity);
         this.activity = activity; this.parent = parent; this.controller = controller; this.config = config;
         preferences = PreferenceManager.getDefaultSharedPreferences(activity);
@@ -92,7 +93,7 @@ public final class ShortcutBar extends LinearLayout {
         addView(fold);
         release = button(getResources().getString(R.string.shortcut_release), R.string.shortcut_release);
         release.setOnClickListener(v -> controller.releaseAll()); addView(release);
-        release.setVisibility(collapsed ? GONE : VISIBLE);
+        release.setVisibility(collapsed || testing ? GONE : VISIBLE);
         HorizontalScrollView scroll = new HorizontalScrollView(activity);
         scroll.setFocusable(false); scroll.setFillViewport(false);
         scroll.addView(body);
@@ -101,6 +102,32 @@ public final class ShortcutBar extends LinearLayout {
         add(R.string.shortcut_keyboard, () -> { controller.userInput(); keyboard.run(); });
         add(R.string.shortcut_display_one, () -> controller.selectDisplay(1));
         add(R.string.shortcut_display_two, () -> controller.selectDisplay(2));
+        if (gestures != null) {
+            Button readout = button("", R.string.touch_probe);
+            readout.setVisibility(GONE);
+            addView(readout, new LinearLayout.LayoutParams(0, dp(48), 1));
+            add(R.string.touch_probe, () -> {
+                controller.releaseAll();
+                testing = true;
+                fold.setVisibility(GONE);
+                release.setVisibility(GONE);
+                scroll.setVisibility(GONE);
+                readout.setVisibility(VISIBLE);
+                gestures.test((count, result) -> {
+                    String text = getResources().getString(R.string.touch_probe_result, count, result);
+                    readout.setText(text);
+                    readout.setContentDescription(text);
+                });
+            });
+            readout.setOnClickListener(v -> {
+                gestures.test(null);
+                testing = false;
+                readout.setVisibility(GONE);
+                fold.setVisibility(VISIBLE);
+                release.setVisibility(VISIBLE);
+                scroll.setVisibility(VISIBLE);
+            });
+        }
         if (group("edit")) {
             int[] labels = {R.string.shortcut_copy, R.string.shortcut_paste, R.string.shortcut_cut,
                     R.string.shortcut_undo, R.string.shortcut_redo, R.string.shortcut_select_all, R.string.shortcut_save};
@@ -191,7 +218,7 @@ public final class ShortcutBar extends LinearLayout {
             if (mode != 0) state.append(modifierName(entry.getKey())).append(mode == 1 ? "① " : "🔒 ");
         }
         release.setText(state.length() == 0 ? getResources().getString(R.string.shortcut_release) : state.toString());
-        release.setVisibility(collapsed ? GONE : VISIBLE);
+        release.setVisibility(collapsed || testing ? GONE : VISIBLE);
     }
     public void progress(int sent, int total) {
         if (sent >= total) {

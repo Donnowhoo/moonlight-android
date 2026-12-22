@@ -1,70 +1,71 @@
 package com.limelight.binding.input;
 
-/** Finger travel in dp, time in uptime milliseconds, output in high-resolution wheel units. */
+/** Wheel transport. The device's OverScroller supplies absolute pixel positions. */
 final class KineticScroll {
-    private final double scale;
-    private double speed, units, travel;
-    private long last, releasedAt, previousFrame;
-    private boolean tracking, gliding;
-
-    KineticScroll(int sensitivity) {
-        scale = 120.0 / 48 * Math.max(50, Math.min(200, sensitivity)) / 100;
+    interface Fling {
+        void start(int pixelsPerSecond);
+        boolean running();
+        int position();
+        void stop();
     }
 
-    boolean active() { return gliding || Math.abs(units) >= 1; }
-    boolean coasting() { return gliding; }
+    private final Fling motor;
+    private final double scale;
+    private final int minimum, maximum;
+    private double units, direction;
+    private long last, previousFrame;
+    private int previousY;
+    private boolean tracking;
+
+    KineticScroll(int percent, float density, int minimum, int maximum, Fling motor) {
+        scale = 120.0 / (48 * Math.max(0.1f, density)) * Math.max(50, Math.min(200, percent)) / 100;
+        this.minimum = minimum;
+        this.maximum = maximum;
+        this.motor = motor;
+    }
+
+    boolean active() { return coasting() || Math.abs(units) >= 1; }
+    boolean coasting() { return motor.running(); }
+    boolean tracking() { return tracking; }
 
     void cancel() {
-        tracking = gliding = false;
-        speed = units = travel = 0;
+        motor.stop();
+        tracking = false;
+        direction = units = 0;
     }
 
-    // Historical MotionEvent samples are already centroids of the two contacts.
-    // Integrate each sample here, but let the display callback flush only once.
-    void sample(long now, double dy, long elapsed) {
+    void sample(long now, double dy) {
         if (dy == 0 || Double.isNaN(dy) || Double.isInfinite(dy)) return;
-        double dt = Math.max(4, elapsed);
-        if (!tracking) {
-            cancel();
-            tracking = true;
-            dt = Math.max(16, dt);
-        } else if (now - last > 90 || dy * speed < 0) {
-            speed = units = travel = 0;
-        }
-        double v = Math.max(-2.4, Math.min(2.4, dy / dt));
-        speed = speed == 0 ? v : speed + (v - speed) * (1 - Math.exp(-dt / 32));
-        double gain = 1 + 0.5 * Math.max(0, Math.min(1.5, Math.abs(speed) - 0.15));
-        units += dy * scale * gain;
-        travel += Math.abs(dy);
+        tracking = true;
+        units += dy * scale;
+        if (direction == 0 || Math.abs(dy) >= 1) direction = dy;
         last = now;
     }
 
-    void release(long now) {
+    void release(long now, float velocity) {
         if (!tracking) return;
         tracking = false;
-        speed *= 1 - Math.min(1, Math.max(0, (now - last - 20) / 70.0));
-        gliding = travel >= 16 && Math.abs(speed) >= 0.22;
-        previousFrame = releasedAt = now;
+        // A pause before lifting, a stale velocity after reversing or a late
+        // pointer-up must never resurrect an earlier fling.
+        if (now - last >= 80 || velocity * direction <= 0 || Math.abs(velocity) < minimum) return;
+        previousY = 0;
+        previousFrame = now;
+        motor.start(Math.round(Math.max(-maximum, Math.min(maximum, velocity))));
     }
 
     short frame(long now) {
-        if (gliding) {
-            long dt = now - previousFrame;
-            if (dt > 100 || now - releasedAt > 900) {
+        if (coasting()) {
+            if (now - previousFrame > 100) {
                 cancel();
                 return 0;
             }
-            if (dt > 0) {
-                double decay = Math.exp(-dt / 180.0);
-                units += speed * 180 * (1 - decay) * scale;
-                speed *= decay;
-                previousFrame = now;
-                if (Math.abs(speed) < 0.015) gliding = false;
-            }
+            int y = motor.position();
+            units += (y - previousY) * scale;
+            previousY = y;
+            previousFrame = now;
         }
-        // Retain fractions, never buffer a backlog after a long/broken frame.
-        short result = (short)Math.max(-480, Math.min(480, units));
-        units %= 1;
-        return result;
+        short amount = (short)Math.max(-480, Math.min(480, units));
+        units -= amount;
+        return amount;
     }
 }

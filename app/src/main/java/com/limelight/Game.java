@@ -538,7 +538,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
         if (prefConfig.shortcutBar) {
             shortcutBar = new ShortcutBar(this, (FrameLayout)streamView.getParent(), shortcuts,
-                    prefConfig, this::toggleKeyboard);
+                    prefConfig, this::toggleKeyboard, fingerGestures);
         }
 
         if (prefConfig.onscreenController) {
