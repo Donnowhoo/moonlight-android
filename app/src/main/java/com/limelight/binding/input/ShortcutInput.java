@@ -85,6 +85,20 @@ public final class ShortcutInput {
         key("chord", modifier, false, (byte)0, (byte)0);
     }
 
+    /** Sunshine checks actual modifier transitions. The modifier byte alone is insufficient. */
+    public void selectDisplay(int display) {
+        if (!enabled || (display != 1 && display != 2)) return;
+        final int function = display == 1 ? 0x70 : 0x71;
+        if (keys.containsKey(function) && !keys.get(function).isEmpty()) return;
+        key("display", 0xA2, true, (byte)0, (byte)0);
+        key("display", 0xA4, true, (byte)0, (byte)0);
+        key("display", 0xA0, true, (byte)0, (byte)0);
+        tap(function);
+        key("display", 0xA0, false, (byte)0, (byte)0);
+        key("display", 0xA4, false, (byte)0, (byte)0);
+        key("display", 0xA2, false, (byte)0, (byte)0);
+    }
+
     public void altTab() {
         if (!enabled) return;
         key("switcher", 0xA4, true, (byte)0, (byte)0);

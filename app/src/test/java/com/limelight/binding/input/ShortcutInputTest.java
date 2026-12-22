@@ -33,6 +33,25 @@ public class ShortcutInputTest {
         assertEquals(5, redraws);
     }
 
+    @Test public void switchDisplaysSendsSunshineChordAndReleasesInReverse() {
+        input.selectDisplay(1);
+        input.selectDisplay(2);
+        assertEquals(List.of("162+", "164+", "160+", "112+", "112-", "160-", "164-", "162-",
+                "162+", "164+", "160+", "113+", "113-", "160-", "164-", "162-"), events);
+        assertEquals(0, input.modifiers());
+    }
+
+    @Test public void switchDisplaysPreservesHeldKeysAndIgnoresInvalidRequests() {
+        input.physical("kbd", 0xA2, true, (byte)2, (byte)0);
+        input.selectDisplay(2);
+        input.selectDisplay(0);
+        input.selectDisplay(3);
+        input.setEnabled(false);
+        input.selectDisplay(1);
+        assertEquals(List.of("162+", "164+", "160+", "113+", "113-", "160-", "164-"), events);
+        assertEquals(2, input.modifiers());
+    }
+
     @Test public void copyUsesRealModifierPackets() {
         input.chord(0xA2, 0x43);
         assertEquals(List.of("162+", "67+", "67-", "162-"), events);

@@ -304,7 +304,7 @@
     <string name="analogscroll_right">Right analog stick</string>
     <string name="analogscroll_left">Left analog stick</string>
     <string name="shortcut_enable">Shortcut bar</string>
-    <string name="shortcut_enable_summary">Touch buttons for keyboard, editing and modifiers. Read at stream start.</string>
+    <string name="shortcut_enable_summary">Tap Screen 1 or Screen 2 to switch Sunshine displays (Ctrl+Alt+Shift+F1 or F2). Keyboard and editing buttons are also available. Applies next connection.</string>
     <string name="shortcut_enhancements">Touch enhancements</string>
     <string name="shortcut_enhancements_summary">Turn off to use the original input behavior. Includes the shortcut bar and optional work gestures; Korean live composition is deferred.</string>
     <string name="shortcut_opacity">Shortcut bar opacity</string>
@@ -312,6 +312,9 @@
     <string name="shortcut_groups">Shortcut button groups</string>
     <string name="shortcut_groups_summary">Choose groups to display; swipe the bar sideways for more buttons.</string>
     <string name="shortcut_keyboard">Keyboard</string>
+    <string name="shortcut_display_one">Screen 1</string>
+    <string name="shortcut_display_two">Screen 2</string>
+    <string name="stream_surface_lost">Video output changed again while connecting. Please reconnect when the screen is stable.</string>
     <string name="shortcut_copy">Copy</string>
     <string name="shortcut_paste">Paste</string>
     <string name="shortcut_cut">Cut</string>

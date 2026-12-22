@@ -99,6 +99,8 @@ public final class ShortcutBar extends LinearLayout {
         addView(scroll, new LinearLayout.LayoutParams(0, dp(48), 1));
         body.setVisibility(collapsed ? GONE : VISIBLE);
         add(R.string.shortcut_keyboard, () -> { controller.userInput(); keyboard.run(); });
+        add(R.string.shortcut_display_one, () -> controller.selectDisplay(1));
+        add(R.string.shortcut_display_two, () -> controller.selectDisplay(2));
         if (group("edit")) {
             int[] labels = {R.string.shortcut_copy, R.string.shortcut_paste, R.string.shortcut_cut,
                     R.string.shortcut_undo, R.string.shortcut_redo, R.string.shortcut_select_all, R.string.shortcut_save};

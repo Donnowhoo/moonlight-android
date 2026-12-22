@@ -61,6 +61,11 @@ public final class ShortcutController {
     public void cycle(int key) { barInput(); if (ready()) input.cycle(key); }
     public void tap(int key) { barInput(); if (ready()) input.tap(key); }
     public void chord(int modifier, int key) { barInput(); if (ready()) input.chord(modifier, key); }
+    public void selectDisplay(int display) {
+        barInput();
+        stopRepeat();
+        if (ready()) input.selectDisplay(display);
+    }
     public void altTab() {
         barInput(); if (!ready()) return;
         input.altTab(); handler.removeCallbacks(altUp); handler.postDelayed(altUp, 2000);

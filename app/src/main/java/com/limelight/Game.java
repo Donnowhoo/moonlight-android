@@ -123,7 +123,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private NvConnection conn;
     private SpinnerDialog spinner;
     private boolean displayedFailureDialog = false;
-    private boolean connecting = false;
+    private static final String SURFACE_RETRIED = "surface_retried";
+    private StreamStartup startup;
+    private boolean retryRecreation;
     private boolean connected = false;
     private boolean autoEnterPip = false;
     private boolean surfaceCreated = false;
@@ -192,6 +194,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        startup = new StreamStartup(savedInstanceState != null && savedInstanceState.getBoolean(SURFACE_RETRIED));
 
         UiHelper.setLocale(this);
 
@@ -1151,6 +1154,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     protected void onStop() {
+        startup.close();
         releaseShortcutInput();
         if (shortcutBar != null) shortcutBar.hideForLifecycle();
         super.onStop();
@@ -1220,7 +1224,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
         }
 
-        finish();
+        if (!retryRecreation) finish();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        if (retryRecreation) state.putBoolean(SURFACE_RETRIED, true);
     }
 
     private void sendShortcutAwareMouseButton(boolean down, byte button) {
@@ -2394,8 +2404,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     private void stopConnection() {
         releaseShortcutInput();
-        if (connecting || connected) {
-            connecting = connected = false;
+        if (connected) {
+            connected = false;
             updatePipAutoEnter();
 
             controllerHandler.stop();
@@ -2569,6 +2579,27 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         });
     }
 
+    // Only a successful native start owns the connection semaphore. Never call stop()
+    // on an in-flight or failed start. A late success still needs exactly one stop.
+    private void abandonStartup(boolean retry) {
+        LimeLog.warning("Video surface lost during startup or activity closed. Releasing stale connection.");
+        new Thread(() -> {
+            conn.stop();
+            runOnUiThread(() -> {
+                if (startup.closed() || isFinishing() || isDestroyed()) return;
+                if (retry && !displayedFailureDialog) {
+                    retryRecreation = true;
+                    recreate();
+                }
+                else if (!displayedFailureDialog) {
+                    displayedFailureDialog = true;
+                    Dialog.displayDialog(Game.this, getString(R.string.conn_error_title),
+                            getString(R.string.stream_surface_lost), true);
+                }
+            });
+        }, "Release stale video session").start();
+    }
+
     @Override
     public void connectionStarted() {
         runOnUiThread(new Runnable() {
@@ -2579,13 +2610,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     spinner = null;
                 }
 
-                connected = true;
-                connecting = false;
-
-                // The activity state could have changed before our runnable was scheduled
-                if (isFinishing() || isDestroyed()) {
+                StreamStartup.Result result = startup.ready(isFinishing() || isDestroyed() || displayedFailureDialog,
+                        surfaceCreated && streamView.getHolder().getSurface().isValid());
+                if (result == StreamStartup.Result.IGNORE) return;
+                if (result != StreamStartup.Result.ACCEPT) {
+                    abandonStartup(result == StreamStartup.Result.RETRY);
                     return;
                 }
+                connected = true;
 
                 updatePipAutoEnter();
 
@@ -2682,7 +2714,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             throw new IllegalStateException("Surface changed before creation!");
         }
 
-        if (!attemptedConnection) {
+        if (!attemptedConnection && !startup.closed()) {
             attemptedConnection = true;
 
             // Update GameManager state to indicate we're "loading" while connecting
@@ -2741,7 +2773,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             throw new IllegalStateException("Surface destroyed before creation!");
         }
 
+        surfaceCreated = false;
         if (attemptedConnection) {
+            startup.loseSurface();
             // Let the decoder know immediately that the surface is gone
             decoderRenderer.prepareForStop();
 
