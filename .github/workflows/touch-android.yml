@@ -45,7 +45,7 @@ jobs:
       - name: Set up Android tools on the GitHub runner only
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
-          packages: 'platform-tools platforms;android-37.0 build-tools;37.0.0 ndk;29.0.14206865'
+          packages: 'platform-tools platforms;android-37.0 build-tools;37.0.0 ndk;30.0.16248370'
           log-accepted-android-sdk-licenses: false
 
       - name: Restore fixed debug signing key without printing it
@@ -99,11 +99,11 @@ jobs:
           from pathlib import Path
           sha = os.environ['GITHUB_SHA']
           submodules = subprocess.check_output(['git', 'submodule', 'status', '--recursive'], text=True)
-          notes = (f'Moonlight Touch personal test build, based on official Moonlight Android b48494c.\n\n'
+          notes = (f'Moonlight Touch personal test build, based on official Moonlight Android 10ce79fc.\n\n'
                    f'Source: https://github.com/Donnowhoo/moonlight-android/commit/{sha}\n\n'
                    f'Full source commit: `{sha}`\n\n'
                    'Application ID: `com.donnowhoo.moonlight.touch.debug`\n\n'
-                   'F3 shortcut bar plus optional touch-only work gestures (direct touch and trackpad).\n'
+                   'Tap once with a second finger to right-click, slide it to drag, lift only it to resume elsewhere. Move two fingers together to scroll.\n'
                    'Korean realtime IME composition (F4) and F1/F2 drag-lock/acceleration are not included.\n'
                    'Turn off Touch enhancements for original input behavior; gesture and bar switches are independent.\n'
                    'Install and pair separately from the official app. GPL-3.0; see LICENSE.txt.\n\n'

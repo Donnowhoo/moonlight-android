@@ -3,10 +3,10 @@
 ## Moonlight 터치 (unofficial personal fork)
 
 This public fork modifies official `moonlight-stream/moonlight-android` commit
-`b48494cb96bff23d8886c4775cc4f39a1075495d`. Modified on 2026-11-10 by Donnowhoo.
+`10ce79fc844d15c387bc2e2fbd8750ec5d602c5f`. Updated on 2026-12-23 by Donnowhoo.
 The `touch` branch adds an F3 touch shortcut bar and optional touch-only work gestures.
 Korean realtime IME composition (F4) and F1/F2 drag-lock/acceleration are deferred.
-See [F3-LOCAL-REVIEW.md](F3-LOCAL-REVIEW.md) for behavior, settings, thresholds and verification limits.
+See [TOUCH-ANDROID.md](TOUCH-ANDROID.md) for continuous drag, right click and two-finger scrolling.
 It is not the official Moonlight application. Existing copyright notices and
 `LICENSE.txt` are retained. No code from other unofficial forks has been copied.
 
@@ -18,7 +18,7 @@ The upstream download links and build instructions below describe the official
 project, not this fork's test APK. Do not install Android build tools on the live
 Sunshine host for this project; our build runs only on GitHub-hosted runners.
 
-[![AppVeyor Build Status](https://ci.appveyor.com/api/projects/status/232a8tadrrn8jv0k/branch/master?svg=true)](https://ci.appveyor.com/project/cgutman/moonlight-android/branch/master)
+[![CI](https://github.com/moonlight-stream/moonlight-android/actions/workflows/ci.yml/badge.svg)](https://github.com/moonlight-stream/moonlight-android/actions/workflows/ci.yml)
 [![Translation Status](https://hosted.weblate.org/widgets/moonlight/-/moonlight-android/svg-badge.svg)](https://hosted.weblate.org/projects/moonlight/moonlight-android/)
 
 [Moonlight for Android](https://moonlight-stream.org) is an open source client for NVIDIA GameStream and [Sunshine](https://github.com/LizardByte/Sunshine).
@@ -40,7 +40,7 @@ You can follow development on our [Discord server](https://moonlight-stream.org/
 * Install Android Studio and the Android NDK
 * Run ‘git submodule update --init --recursive’ from within moonlight-android/
 * In moonlight-android/, create a file called ‘local.properties’. Add an ‘ndk.dir=’ property to the local.properties file and set it equal to your NDK directory.
-* Build the APK using Android Studio or gradle
+* Build the APK using Android Studio or gradle (prebuilt native dependencies are downloaded automatically by Gradle during the build)
 
 ## Authors
 
