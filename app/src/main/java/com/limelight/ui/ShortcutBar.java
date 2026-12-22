@@ -141,7 +141,9 @@ public final class ShortcutBar extends LinearLayout {
         add(R.string.shortcut_help_title, () -> {
             controller.releaseAll();
             new AlertDialog.Builder(activity).setTitle(R.string.shortcut_help_title)
-                    .setMessage(R.string.shortcut_help).setPositiveButton(android.R.string.ok, null).show();
+                    .setMessage(getResources().getString(R.string.shortcut_help) + "\n\n" +
+                            getResources().getString(R.string.touch_work_gestures_summary))
+                    .setPositiveButton(android.R.string.ok, null).show();
         });
         progress = button("", R.string.shortcut_cancel_typing);
         progress.setVisibility(GONE); progress.setOnClickListener(v -> controller.userInput()); addView(progress);
@@ -190,7 +192,11 @@ public final class ShortcutBar extends LinearLayout {
         release.setVisibility(collapsed ? GONE : VISIBLE);
     }
     public void progress(int sent, int total) {
-        progress.setVisibility(total != 0 && sent < total ? VISIBLE : GONE);
+        if (sent >= total) {
+            progress.setVisibility(GONE);
+            return;
+        }
+        progress.setVisibility(VISIBLE);
         progress.setText(getResources().getString(R.string.shortcut_typing_progress, sent, total));
     }
     private void save() {
@@ -207,7 +213,7 @@ public final class ShortcutBar extends LinearLayout {
         return visible;
     }
     private void place() {
-        if (parent.getWidth() == 0) return;
+        if (getVisibility() != VISIBLE || parent.getWidth() == 0) return;
         Rect area = area();
         int width = Math.min(area.width(), collapsed ? dp(96) : dp(720));
         ViewGroup.LayoutParams params = getLayoutParams();

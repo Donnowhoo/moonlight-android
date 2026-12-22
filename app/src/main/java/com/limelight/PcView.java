@@ -65,8 +65,12 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
     private ShortcutHelper shortcutHelper;
     private ComputerManagerService.ComputerManagerBinder managerBinder;
     private boolean freezeUpdates, runningPolling, inForeground, completeOnCreateCalled;
+    private boolean serviceBound;
     private final ServiceConnection serviceConnection = new ServiceConnection() {
+        private int generation;
+
         public void onServiceConnected(ComponentName className, IBinder binder) {
+            final int binding = ++generation;
             final ComputerManagerService.ComputerManagerBinder localBinder =
                     ((ComputerManagerService.ComputerManagerBinder)binder);
 
@@ -77,11 +81,12 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
                     // Wait for the binder to be ready
                     localBinder.waitForReady();
 
-                    // Now make the binder visible
-                    managerBinder = localBinder;
-
-                    // Start updates
-                    startComputerUpdates();
+                    // A late bind must not restart discovery after the user leaves.
+                    runOnUiThread(() -> {
+                        if (binding != generation || !serviceBound || isFinishing() || isDestroyed()) return;
+                        managerBinder = localBinder;
+                        startComputerUpdates();
+                    });
 
                     // Force a keypair to be generated early to avoid discovery delays
                     new AndroidCryptoProvider(PcView.this).getClientCertificate();
@@ -90,7 +95,9 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         }
 
         public void onServiceDisconnected(ComponentName className) {
+            generation++;
             managerBinder = null;
+            runningPolling = false;
         }
     };
 
@@ -237,7 +244,7 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         UiHelper.setLocale(this);
 
         // Bind to the computer manager service
-        bindService(new Intent(PcView.this, ComputerManagerService.class), serviceConnection,
+        serviceBound = bindService(new Intent(PcView.this, ComputerManagerService.class), serviceConnection,
                 Service.BIND_AUTO_CREATE);
 
         pcGridAdapter = new PcGridAdapter(this, PreferenceConfiguration.readPreferences(this));
@@ -294,7 +301,8 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
     public void onDestroy() {
         super.onDestroy();
 
-        if (managerBinder != null) {
+        if (serviceBound) {
+            serviceBound = false;
             unbindService(serviceConnection);
         }
     }

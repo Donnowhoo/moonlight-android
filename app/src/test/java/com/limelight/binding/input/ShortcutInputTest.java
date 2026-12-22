@@ -7,12 +7,31 @@ import static org.junit.Assert.*;
 
 public class ShortcutInputTest {
     private final List<String> events = new ArrayList<>();
+    private int redraws;
     private final ShortcutInput input = new ShortcutInput(new ShortcutInput.Sink() {
         public void key(int vk, boolean down, byte modifiers, byte flags) {
             events.add(vk + (down ? "+" : "-"));
         }
         public void mouse(int button, boolean down) { events.add("m" + button + (down ? "+" : "-")); }
+        public void modesChanged() { redraws++; }
     });
+
+    @Test public void onlyActualModifierChangesRefreshTheBar() {
+        for (int i = 0; i < 1000; i++) {
+            input.mouse("physical", 1, true, false);
+            input.mouse("physical", 1, false, true);
+            input.tap(0x41);
+        }
+        assertEquals(0, redraws);
+        input.cycle(0xA0);
+        input.cycle(0xA2);
+        input.tap(0x41);
+        assertEquals(3, redraws);
+        input.cycle(0xA0);
+        input.releaseForFocusLoss();
+        input.releaseForFocusLoss();
+        assertEquals(5, redraws);
+    }
 
     @Test public void copyUsesRealModifierPackets() {
         input.chord(0xA2, 0x43);

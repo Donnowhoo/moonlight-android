@@ -798,7 +798,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
-        if (!hasFocus) releaseShortcutInput();
+        if (!hasFocus) {
+            releaseShortcutInput();
+            if (shortcuts != null) {
+                waitingForAllModifiersUp = false;
+                specialKeyCode = KeyEvent.KEYCODE_UNKNOWN;
+                getWindow().getDecorView().removeCallbacks(toggleGrab);
+            }
+        }
         shortcutFocused = hasFocus;
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus && shortcutBar != null && !isHidingOverlays) shortcutBar.focusRestored();
@@ -1222,14 +1229,17 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             runOnUiThread(() -> sendShortcutAwareMouseButton(down, button));
             return;
         }
-        if (shortcuts != null) shortcuts.userInput();
-        if (shortcuts != null) shortcuts.mouse("physical:mouse", button, down, !down);
+        if (shortcuts != null) {
+            shortcuts.userInput();
+            shortcuts.mouse("physical:mouse", button, down, !down);
+        }
         else if (down) conn.sendMouseButtonDown(button);
         else conn.sendMouseButtonUp(button);
     }
 
     private void releaseShortcutInput() {
         if (shortcuts == null) return;
+        lastButtonState = 0;
         if (fingerGestures != null) fingerGestures.cancel();
         for (TouchContext context : touchContextMap) if (context != null) context.cancelTouch();
         shortcuts.releaseForFocusLoss();
@@ -1241,9 +1251,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private void setInputGrabState(boolean grab) {
+        if (grab && (isFinishing() || isDestroyed())) return;
         if (!grab) releaseShortcutInput();
         // Grab/ungrab the mouse cursor
-        if (grab && !isFinishing() && !isDestroyed()) {
+        if (grab) {
             inputCaptureProvider.enableCapture();
 
             // Enabling capture may hide the cursor again, so
@@ -1265,7 +1276,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private final Runnable toggleGrab = new Runnable() {
         @Override
         public void run() {
-            setInputGrabState(!grabbedInput);
+            if (shortcuts == null || (connected && shortcutFocused && !isHidingOverlays)) {
+                setInputGrabState(!grabbedInput);
+            }
         }
     };
 
@@ -1422,11 +1435,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     public boolean handleKeyDown(KeyEvent event) {
         if (shortcuts != null) {
             shortcuts.userInput();
-            if (!grabbedInput || !shortcutFocused || !connected || isHidingOverlays) return false;
+            if (!shortcutFocused || !connected || isHidingOverlays) return false;
         }
         // Pass-through virtual navigation keys
         if ((event.getFlags() & KeyEvent.FLAG_VIRTUAL_HARD_KEY) != 0) {
             return false;
+        }
+        // Keep local hotkeys (including re-grab) available without forwarding input.
+        if (shortcuts != null && !grabbedInput) {
+            return handleSpecialKeys(event.getKeyCode(), true);
         }
 
         // Handle a synthetic back button event that some Android OS versions
@@ -1517,11 +1534,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     public boolean handleKeyUp(KeyEvent event) {
         if (shortcuts != null) {
             shortcuts.userInput();
-            if (!grabbedInput || !shortcutFocused || !connected || isHidingOverlays) return false;
+            if (!shortcutFocused || !connected || isHidingOverlays) return false;
         }
         // Pass-through virtual navigation keys
         if ((event.getFlags() & KeyEvent.FLAG_VIRTUAL_HARD_KEY) != 0) {
             return false;
+        }
+        // Keep local hotkeys (including re-grab) available without forwarding input.
+        if (shortcuts != null && !grabbedInput) {
+            return handleSpecialKeys(event.getKeyCode(), false);
         }
 
         // Handle a synthetic back button event that some Android OS versions
@@ -2577,7 +2598,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 h.postDelayed(new Runnable() {
                     @Override
                     public void run() {
-                        setInputGrabState(true);
+                        if (connected && !isHidingOverlays) setInputGrabState(true);
                     }
                 }, 500);
 
@@ -2787,7 +2808,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
         if (shortcuts != null) {
             shortcuts.userInput();
-            if (!grabbedInput || !shortcutFocused || !connected || isHidingOverlays) return;
+            if (!shortcutFocused || !connected || isHidingOverlays) return;
+            if (!grabbedInput) {
+                handleSpecialKeys(keyCode, buttonDown);
+                return;
+            }
         }
         short keyMap = keyboardTranslator.translate(keyCode, -1);
         if (keyMap != 0) {

@@ -10,8 +10,10 @@ public final class ShortcutInput {
     public interface Sink {
         void key(int vk, boolean down, byte modifiers, byte flags);
         void mouse(int button, boolean down);
+        void modesChanged();
     }
 
+    private static final int[] BAR_MODIFIERS = {0xA2, 0xA0, 0xA4};
     private final Sink sink;
     private final Map<Integer, Set<String>> keys = new HashMap<>();
     private final Map<Integer, Set<String>> buttons = new HashMap<>();
@@ -63,8 +65,10 @@ public final class ShortcutInput {
     public void cycle(int vk) {
         if (!enabled) return;
         int mode = (mode(vk) + 1) % 3;
-        modes.put(vk, mode);
+        if (mode == 0) modes.remove(vk);
+        else modes.put(vk, mode);
         key("sticky", vk, mode != 0, (byte)0, (byte)0);
+        sink.modesChanged();
     }
 
     public void tap(int vk) {
@@ -99,15 +103,18 @@ public final class ShortcutInput {
     }
 
     public void complete() {
-        if (nativePenDown) return;
+        if (nativePenDown || modes.isEmpty()) return;
         // A second input must not release Shift halfway through a drag.
         for (Set<String> owners : buttons.values()) if (!owners.isEmpty()) return;
-        for (int vk : new int[]{0xA2, 0xA0, 0xA4}) {
+        boolean changed = false;
+        for (int vk : BAR_MODIFIERS) {
             if (mode(vk) == 1) {
-                modes.put(vk, 0);
+                modes.remove(vk);
                 key("sticky", vk, false, (byte)0, (byte)0);
+                changed = true;
             }
         }
+        if (changed) sink.modesChanged();
     }
 
     /** Only releases synthetic owners. Never lifts a physically held key or pen button. */
@@ -117,7 +124,10 @@ public final class ShortcutInput {
             entry.getValue().remove("bar");
             if (enabled && wasDown && entry.getValue().isEmpty()) sink.mouse(entry.getKey(), false);
         }
-        modes.clear();
+        if (!modes.isEmpty()) {
+            modes.clear();
+            sink.modesChanged();
+        }
         for (int vk : new HashSet<>(keys.keySet())) {
             for (String owner : new HashSet<>(keys.get(vk))) {
                 if (!owner.startsWith("physical:")) key(owner, vk, false, (byte)0, (byte)0);

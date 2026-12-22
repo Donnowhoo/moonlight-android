@@ -59,9 +59,9 @@ public class ComputerManagerService extends Service {
 
     private IdentityManager idManager;
     private final LinkedList<PollingTuple> pollingTuples = new LinkedList<>();
-    private ComputerManagerListener listener = null;
+    private volatile ComputerManagerListener listener;
     private final AtomicInteger activePolls = new AtomicInteger(0);
-    private boolean pollingActive = false;
+    private volatile boolean pollingActive;
     private final Lock defaultNetworkLock = new ReentrantLock();
 
     private ConnectivityManager.NetworkCallback networkCallback;
@@ -153,8 +153,9 @@ public class ComputerManagerService extends Service {
         }
 
         // Don't call the listener if this is a failed lookup of a new PC
-        if ((!newPc || details.state == ComputerDetails.State.ONLINE) && listener != null) {
-            listener.notifyComputerUpdated(details);
+        ComputerManagerListener currentListener = listener;
+        if ((!newPc || details.state == ComputerDetails.State.ONLINE) && currentListener != null) {
+            currentListener.notifyComputerUpdated(details);
         }
 
         releaseLocalDatabaseReference();
@@ -747,8 +748,9 @@ public class ComputerManagerService extends Service {
                     synchronized (pollingTuples) {
                         for (PollingTuple tuple : pollingTuples) {
                             tuple.computer.state = ComputerDetails.State.UNKNOWN;
-                            if (listener != null) {
-                                listener.notifyComputerUpdated(tuple.computer);
+                            ComputerManagerListener currentListener = listener;
+                            if (currentListener != null) {
+                                currentListener.notifyComputerUpdated(tuple.computer);
                             }
                         }
                     }
@@ -760,8 +762,9 @@ public class ComputerManagerService extends Service {
                     synchronized (pollingTuples) {
                         for (PollingTuple tuple : pollingTuples) {
                             tuple.computer.state = ComputerDetails.State.OFFLINE;
-                            if (listener != null) {
-                                listener.notifyComputerUpdated(tuple.computer);
+                            ComputerManagerListener currentListener = listener;
+                            if (currentListener != null) {
+                                currentListener.notifyComputerUpdated(tuple.computer);
                             }
                         }
                     }
@@ -797,7 +800,7 @@ public class ComputerManagerService extends Service {
     }
 
     public class ApplistPoller {
-        private Thread thread;
+        private volatile Thread thread;
         private final ComputerDetails computer;
         private final Object pollEvent = new Object();
         private boolean receivedAppList = false;
@@ -812,7 +815,12 @@ public class ComputerManagerService extends Service {
             }
         }
 
+        private boolean isCurrentWorker() {
+            return thread == Thread.currentThread() && !Thread.currentThread().isInterrupted();
+        }
+
         private boolean waitPollingDelay() {
+            if (!isCurrentWorker()) return false;
             try {
                 synchronized (pollEvent) {
                     if (receivedAppList) {
@@ -829,7 +837,7 @@ public class ComputerManagerService extends Service {
                 return false;
             }
 
-            return thread != null && !thread.isInterrupted();
+            return isCurrentWorker();
         }
 
         private PollingTuple getPollingTuple(ComputerDetails details) {
@@ -844,17 +852,20 @@ public class ComputerManagerService extends Service {
             return null;
         }
 
-        public void start() {
+        public synchronized void start() {
+            if (thread != null && thread.isAlive()) return;
             thread = new Thread() {
                 @Override
                 public void run() {
                     int emptyAppListResponses = 0;
                     do {
+                        if (!isCurrentWorker()) return;
                         // Can't poll if it's not online or paired
                         if (computer.state != ComputerDetails.State.ONLINE ||
                                 computer.pairState != PairingManager.PairState.PAIRED) {
-                            if (listener != null) {
-                                listener.notifyComputerUpdated(computer);
+                            ComputerManagerListener currentListener = listener;
+                            if (currentListener != null && isCurrentWorker()) {
+                                currentListener.notifyComputerUpdated(computer);
                             }
                             continue;
                         }
@@ -876,6 +887,7 @@ public class ComputerManagerService extends Service {
                                 // while doing the app list request to prevent other requests
                                 // from being issued in the meantime.
                                 synchronized (tuple.networkLock) {
+                                    if (!isCurrentWorker()) return;
                                     appList = http.getAppListRaw();
                                 }
                             }
@@ -884,6 +896,8 @@ public class ComputerManagerService extends Service {
                                 appList = http.getAppListRaw();
                             }
 
+                            // A blocking network call may outlive stop() and even the next start().
+                            if (!isCurrentWorker()) return;
                             List<NvApp> list = NvHTTP.getAppListByReader(new StringReader(appList));
                             if (list.isEmpty()) {
                                 LimeLog.warning("Empty app list received from "+computer.uuid);
@@ -914,8 +928,9 @@ public class ComputerManagerService extends Service {
 
                                 // Notify that the app list has been updated
                                 // and ensure that the thread is still active
-                                if (listener != null && thread != null) {
-                                    listener.notifyComputerUpdated(computer);
+                                ComputerManagerListener currentListener = listener;
+                                if (currentListener != null && isCurrentWorker()) {
+                                    currentListener.notifyComputerUpdated(computer);
                                 }
                             }
                             else if (appList.isEmpty()) {
@@ -933,20 +948,17 @@ public class ComputerManagerService extends Service {
             thread.start();
         }
 
-        public void stop() {
-            if (thread != null) {
-                thread.interrupt();
-
-                // Don't join here because we might be blocked on network I/O
-
-                thread = null;
-            }
+        public synchronized void stop() {
+            Thread old = thread;
+            thread = null;
+            // Do not join on the UI thread. A late response belongs to the old worker.
+            if (old != null) old.interrupt();
         }
     }
 }
 
 class PollingTuple {
-    public Thread thread;
+    public volatile Thread thread;
     public final ComputerDetails computer;
     public final Object networkLock;
     public long lastSuccessfulPollMs;

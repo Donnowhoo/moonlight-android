@@ -79,8 +79,12 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
     public final static String SHOW_HIDDEN_APPS_EXTRA = "ShowHiddenApps";
 
     private ComputerManagerService.ComputerManagerBinder managerBinder;
+    private boolean serviceBound;
     private final ServiceConnection serviceConnection = new ServiceConnection() {
+        private int generation;
+
         public void onServiceConnected(ComponentName className, IBinder binder) {
+            final int binding = ++generation;
             final ComputerManagerService.ComputerManagerBinder localBinder =
                     ((ComputerManagerService.ComputerManagerBinder)binder);
 
@@ -115,26 +119,22 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
 
                     appGridAdapter.updateHiddenApps(hiddenAppIds, true);
 
-                    // Now make the binder visible. We must do this after appGridAdapter
-                    // is set to prevent us from reaching updateUiWithServerinfo() and
-                    // touching the appGridAdapter prior to initialization.
-                    managerBinder = localBinder;
-
                     // Load the app grid with cached data (if possible).
                     // This must be done _before_ startComputerUpdates()
                     // so the initial serverinfo response can update the running
                     // icon.
                     populateAppGridWithCache();
 
-                    // Start updates
-                    startComputerUpdates();
-
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
-                            if (isFinishing() || isChangingConfigurations()) {
+                            if (binding != generation || !serviceBound || isFinishing() ||
+                                    isDestroyed() || isChangingConfigurations()) {
                                 return;
                             }
+                            // Publish only after cache loading, serialized with onResume/onPause.
+                            managerBinder = localBinder;
+                            startComputerUpdates();
 
                             // Despite my best efforts to catch all conditions that could
                             // cause the activity to be destroyed when we try to commit
@@ -153,7 +153,12 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
         }
 
         public void onServiceDisconnected(ComponentName className) {
+            generation++;
             managerBinder = null;
+            if (poller != null) {
+                poller.stop();
+                poller = null;
+            }
         }
     };
 
@@ -315,7 +320,7 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
         label.setText(computerName);
 
         // Bind to the computer manager service
-        bindService(new Intent(this, ComputerManagerService.class), serviceConnection,
+        serviceBound = bindService(new Intent(this, ComputerManagerService.class), serviceConnection,
                 Service.BIND_AUTO_CREATE);
     }
 
@@ -364,7 +369,8 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
         SpinnerDialog.closeDialogs(this);
         Dialog.closeDialogs();
 
-        if (managerBinder != null) {
+        if (serviceBound) {
+            serviceBound = false;
             unbindService(serviceConnection);
         }
     }

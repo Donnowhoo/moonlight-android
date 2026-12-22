@@ -65,8 +65,10 @@ public final class FingerGestureController {
             private void relative(float dx, float dy) {
                 int w = stream.getWidth(), h = stream.getHeight();
                 if (w < 2 || h < 2) return;
-                remainderX += dx * 1280 / w;
-                remainderY += dy * 720 / h;
+                // Absolute emulation interprets deltas in the supplied view dimensions.
+                // Only relative mouse counts use the traditional 1280x720 gain.
+                remainderX += config.absoluteMouseMode ? dx : dx * 1280 / w;
+                remainderY += config.absoluteMouseMode ? dy : dy * 720 / h;
                 int mx = (int)remainderX, my = (int)remainderY;
                 remainderX -= mx;
                 remainderY -= my;
