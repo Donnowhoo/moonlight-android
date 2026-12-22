@@ -79,11 +79,12 @@ public final class FingerGestureController {
         ViewConfiguration settings = ViewConfiguration.get(stream.getContext());
         int slop = settings.getScaledTouchSlop();
         maxSpeed = settings.getScaledMaximumFlingVelocity();
-        // Disable flywheel accumulation. A new touch always brakes the old fling.
-        final OverScroller motor = new OverScroller(stream.getContext(), null, false);
+        // A new touch always brakes the previous fling before starting another.
+        final OverScroller motor = new OverScroller(stream.getContext());
         scroll = new KineticScroll(config.touchScrollPercent, density, settings.getScaledMinimumFlingVelocity(),
                 maxSpeed, new KineticScroll.Fling() {
             public void start(int speed) {
+                motor.forceFinished(true);
                 motor.fling(0, 0, 0, speed, 0, 0, -10000000, 10000000);
             }
             public boolean running() { return !motor.isFinished(); }
