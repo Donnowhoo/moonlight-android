@@ -1,171 +1,319 @@
 package com.limelight.binding.input;
 
+import com.limelight.nvstream.input.MouseButtonPacket;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/** Finger-only arbitration. Coordinates are pixels; density converts the documented dp thresholds. */
+/** Finger IDs, not MotionEvent indices, determine who holds and who moves the mouse. */
 public final class FingerGesturePolicy {
     public interface Output {
-        void singleDown(float x, float y, long time);
-        void singleMove(float x, float y, long time);
-        void singleUp(float x, float y, long time);
-        void cancelSingle();
+        void tap(float x, float y, long downTime, long upTime);
+        void point(float x, float y, float dx, float dy);
         void beginDrag(int button, float x, float y);
-        void moveDrag(float x, float y, float dx, float dy);
+        void moveDrag(float dx, float dy);
         void endDrag(int button, boolean completes);
         void scroll(float dy);
         void rightClick(float x, float y);
         void keyboard();
     }
-    private enum Mode { IDLE, ONE, SINGLE, TWO, SCROLL, LEFT, WAIT_TAP, SECOND_TAP, THREE, MIDDLE, THREE_END, SUPPRESSED }
+
+    private static final int JOIN_MS = 150;
+    private static final int SCROLL_GRACE_MS = 90;
+    private enum Mode { IDLE, ONE, POINTING, PAIR, SCROLL, DRAG, HELD, RESUME, THREE, MIDDLE, THREE_END, SUPPRESSED }
+
     private static final class Point {
         float x, y, startX, startY, maxTravel;
-        final long time;
-        Point(float x, float y, long time) { this.x=this.startX=x; this.y=this.startY=y; this.time=time; }
-        void move(float x, float y) {
-            this.x=x; this.y=y; maxTravel=Math.max(maxTravel, distance(x-startX,y-startY));
+        final long downTime;
+
+        Point(float x, float y, long time) {
+            this.x = startX = x;
+            this.y = startY = y;
+            downTime = time;
         }
-        void rebase() { startX=x; startY=y; maxTravel=0; }
+
+        void move(float x, float y) {
+            this.x = x;
+            this.y = y;
+            // Peak displacement from contact, not accumulated noise or just the lift location.
+            maxTravel = Math.max(maxTravel, distance(x - startX, y - startY));
+        }
+
+        void rebase() {
+            startX = x;
+            startY = y;
+            maxTravel = 0;
+        }
+
+        boolean vertical(float slop) {
+            float dy = Math.abs(y - startY);
+            return dy > slop && Math.abs(x - startX) <= dy * 1.25f;
+        }
     }
+
     private final Map<Integer, Point> points = new LinkedHashMap<>();
     private final Output output;
-    private final float density;
+    private final float slop, dragThreshold;
     private Mode mode = Mode.IDLE;
-    private int movingId, anchorId;
-    private float lastX, lastY, tapX, tapY, anchorX, anchorY;
-    private long firstTapUp, threeStarted, twoStarted;
-    private boolean threeTap;
+    private int primaryId, secondaryId;
+    private float cursorX, cursorY, lastX, lastY;
+    private long threeStarted, deadline;
+    private boolean scrollCandidate, threeTap, pendingStroke;
+    private float strokeX, strokeY;
 
-    public FingerGesturePolicy(Output output, float density) { this.output=output; this.density=Math.max(0.1f,density); }
-    private static float distance(float x, float y) { return (float)Math.hypot(x,y); }
-    private float dp(float value) { return value*density; }
-    private Point first() { return points.values().iterator().next(); }
+    public FingerGesturePolicy(Output output, float density, int systemTouchSlop) {
+        this.output = output;
+        slop = Math.max(8 * Math.max(0.1f, density), systemTouchSlop);
+        dragThreshold = 1.5f * slop;
+    }
+
+    private static float distance(float x, float y) {
+        return (float) Math.hypot(x, y);
+    }
+
     private float center(boolean x) {
-        float total=0; for (Point p:points.values()) total+=x?p.x:p.y;
-        return total/points.size();
+        float total = 0;
+        for (Point p : points.values()) total += x ? p.x : p.y;
+        return total / points.size();
     }
+
+    private boolean holdingLeft() {
+        return mode == Mode.DRAG || mode == Mode.HELD || mode == Mode.RESUME;
+    }
+
     private void endDrag(boolean complete) {
-        if (mode==Mode.LEFT) output.endDrag(1,complete);
-        if (mode==Mode.MIDDLE) output.endDrag(2,complete);
+        if (holdingLeft()) output.endDrag(MouseButtonPacket.BUTTON_LEFT, complete);
+        else if (mode == Mode.MIDDLE) output.endDrag(MouseButtonPacket.BUTTON_MIDDLE, complete);
     }
+
     public void down(int id, float x, float y, long time) {
         if (points.containsKey(id)) return;
-        points.put(id,new Point(x,y,time));
-        if (points.size()==1) { mode=Mode.ONE; return; }
-        if (points.size()>3) { endDrag(false); if(mode==Mode.SINGLE)output.cancelSingle(); mode=Mode.SUPPRESSED; return; }
-        if (mode==Mode.SUPPRESSED || mode==Mode.THREE_END) return;
-        if (points.size()==3) {
-            endDrag(false); if(mode==Mode.SINGLE)output.cancelSingle();
-            mode=Mode.THREE; threeStarted=time; threeTap=true;
-            for(Point p:points.values())p.rebase();
-            lastX=center(true); lastY=center(false); return;
-        }
-        if (mode==Mode.WAIT_TAP) {
-            if(time-firstTapUp<=300 && distance(x-tapX,y-tapY)<=dp(24) && anchorStill()) {
-                mode=Mode.SECOND_TAP; movingId=id;
-            } else mode=Mode.SUPPRESSED;
+        points.put(id, new Point(x, y, time));
+        deadline = 0;
+        if (points.size() == 1) {
+            mode = Mode.ONE;
+            primaryId = id;
+            cursorX = lastX = x;
+            cursorY = lastY = y;
             return;
         }
-        if(mode==Mode.SINGLE)output.cancelSingle();
-        mode=Mode.TWO;
-        twoStarted=time;
-        for(Point p:points.values())p.rebase();
-        lastY=center(false);
+        if (mode == Mode.SUPPRESSED || mode == Mode.THREE_END) return;
+        if (points.size() > 3) {
+            endDrag(false);
+            mode = Mode.SUPPRESSED;
+            return;
+        }
+        if (points.size() == 3) {
+            endDrag(false);
+            mode = Mode.THREE;
+            threeStarted = time;
+            threeTap = true;
+            for (Point p : points.values()) p.rebase();
+            lastX = center(true);
+            lastY = center(false);
+            return;
+        }
+
+        secondaryId = id;
+        if (mode == Mode.HELD) {
+            // Start a fresh relative stroke anywhere without repositioning or pressing again.
+            mode = Mode.RESUME;
+            lastX = x;
+            lastY = y;
+            return;
+        }
+
+        Point primary = points.get(primaryId);
+        scrollCandidate = mode == Mode.ONE && time - primary.downTime <= JOIN_MS;
+        pendingStroke = false;
+        primary.rebase();
+        mode = Mode.PAIR;
+        lastY = (primary.y + y) / 2;
     }
-    private boolean anchorStill() {
-        Point anchor=points.get(anchorId);
-        return anchor!=null && distance(anchor.x-anchorX,anchor.y-anchorY)<=dp(6);
+
+    private void sample(int[] ids, float[] x, float[] y) {
+        for (int i = 0; i < ids.length; i++) {
+            Point p = points.get(ids[i]);
+            if (p != null) p.move(x[i], y[i]);
+        }
     }
-    /** One batched sample is essential: never classify while only one pointer has been updated. */
+
+    private void point(Point p) {
+        float dx = p.x - lastX, dy = p.y - lastY;
+        if (dx == 0 && dy == 0) return;
+        cursorX = lastX = p.x;
+        cursorY = lastY = p.y;
+        output.point(cursorX, cursorY, dx, dy);
+    }
+
+    private void dragMove(float x, float y) {
+        if (x != lastX || y != lastY) output.moveDrag(x - lastX, y - lastY);
+        lastX = x;
+        lastY = y;
+    }
+
+    private void scroll(float y) {
+        if (y != lastY) output.scroll(y - lastY);
+        lastY = y;
+    }
+
+    private void startStroke(Point second) {
+        mode = Mode.DRAG;
+        lastX = second.startX;
+        lastY = second.startY;
+        output.beginDrag(MouseButtonPacket.BUTTON_LEFT, cursorX, cursorY);
+        dragMove(strokeX, strokeY);
+    }
+
+    // Only a near-simultaneous pair gets a short opportunity to become a scroll.
+    // Start the clock at meaningful motion so both fingers can rest before scrolling.
+    private void classifyPair(long time) {
+        Point first = points.get(primaryId), second = points.get(secondaryId);
+        pendingStroke = first.maxTravel < dragThreshold && second.maxTravel >= dragThreshold;
+        strokeX = second.x;
+        strokeY = second.y;
+        boolean horizontalDrag = pendingStroke &&
+                Math.abs(second.x - second.startX) > Math.abs(second.y - second.startY) * 1.25f;
+        if (horizontalDrag) {
+            scrollCandidate = false;
+            deadline = 0;
+        }
+        if (scrollCandidate) {
+            if (deadline == 0 && (first.maxTravel > slop || second.maxTravel > slop)) {
+                deadline = time + SCROLL_GRACE_MS;
+            }
+            if (deadline != 0 && time <= deadline && first.vertical(slop) && second.vertical(slop)
+                    && (first.y - first.startY) * (second.y - second.startY) > 0) {
+                mode = Mode.SCROLL;
+                deadline = 0;
+                scroll((first.y + second.y) / 2);
+                return;
+            }
+            if (deadline == 0 || time < deadline) return;
+            deadline = 0;
+            scrollCandidate = false;
+        }
+        if (pendingStroke) startStroke(second);
+    }
+
+    /** Absolute uptime, or zero if no delayed decision is needed. No timer while holding. */
+    public long decisionTime() { return deadline; }
+
+    public boolean hasContacts() { return !points.isEmpty(); }
+
+    public void decide(long time) {
+        if (mode == Mode.PAIR && deadline != 0 && time >= deadline) classifyPair(time);
+    }
+
+    /** Update all fingers together before interpreting motion, including historical samples. */
     public void move(int[] ids, float[] x, float[] y, long time) {
-        for(int i=0;i<ids.length;i++) { Point p=points.get(ids[i]); if(p!=null)p.move(x[i],y[i]); }
-        if(points.isEmpty())return;
-        if(mode==Mode.ONE) {
-            Point p=first();
-            if(p.maxTravel>dp(8)) {
-                mode=Mode.SINGLE; output.singleDown(p.startX,p.startY,p.time); output.singleMove(p.x,p.y,time);
-            }
-        } else if(mode==Mode.SINGLE) {
-            Point p=first(); output.singleMove(p.x,p.y,time);
-        } else if(mode==Mode.TWO) {
-            Point[] pair=points.values().toArray(new Point[0]);
-            Point a=pair[0], b=pair[1];
-            float ay=a.y-a.startY, by=b.y-b.startY;
-            if(Math.abs(ay)>=dp(8) && Math.abs(by)>=dp(8) && ay*by>0 &&
-                    Math.abs(a.x-a.startX)<=Math.abs(ay)*1.5f && Math.abs(b.x-b.startX)<=Math.abs(by)*1.5f) {
-                mode=Mode.SCROLL; output.scroll(center(false)-lastY); lastY=center(false);
+        sample(ids, x, y);
+        if (points.isEmpty()) return;
+        switch (mode) {
+            case ONE:
+            case POINTING:
+                Point first = points.get(primaryId);
+                if (first.maxTravel > slop) {
+                    mode = Mode.POINTING;
+                    point(first);
+                }
+                break;
+            case PAIR:
+                classifyPair(time);
+                break;
+            case SCROLL:
+                scroll(center(false));
+                break;
+            case RESUME:
+            case DRAG:
+                Point second = points.get(secondaryId);
+                if (mode == Mode.RESUME && second.maxTravel <= slop) break;
+                mode = Mode.DRAG;
+                dragMove(second.x, second.y);
+                break;
+            case THREE:
+                checkThreeTap();
+                float cx = center(true), cy = center(false);
+                if (distance(cx - lastX, cy - lastY) >= dragThreshold) {
+                    mode = Mode.MIDDLE;
+                    threeTap = false;
+                    output.beginDrag(MouseButtonPacket.BUTTON_MIDDLE, lastX, lastY);
+                    dragMove(cx, cy);
+                }
+                break;
+            case MIDDLE:
+                dragMove(center(true), center(false));
+                break;
+            case THREE_END:
+                checkThreeTap();
+                break;
+            default:
+                break;
+        }
+    }
+
+    private void checkThreeTap() {
+        for (Point p : points.values()) if (p.maxTravel > slop) threeTap = false;
+    }
+
+    /** A noisy lift may disqualify a tap but must never initiate a drag or scroll. */
+    public void contactChange(int[] ids, float[] x, float[] y) {
+        sample(ids, x, y);
+        if (mode == Mode.DRAG) {
+            Point second = points.get(secondaryId);
+            dragMove(second.x, second.y);
+        } else if (mode == Mode.MIDDLE) dragMove(center(true), center(false));
+        else if (mode == Mode.THREE || mode == Mode.THREE_END) checkThreeTap();
+    }
+
+    public void up(int id, long time) {
+        Point p = points.get(id);
+        if (p == null) return;
+        deadline = 0;
+        if (mode == Mode.ONE && p.maxTravel <= slop && time - p.downTime <= 250) {
+            output.tap(p.startX, p.startY, p.downTime, time);
+        } else if (holdingLeft()) {
+            if (id == primaryId) {
+                endDrag(true);
+                mode = Mode.SUPPRESSED;
             } else {
-                Point moving=null;
-                // Allow the second finger to start moving before interpreting the first as an anchor.
-                if(time-twoStarted>=80 && a.maxTravel<=dp(6) && b.maxTravel>=dp(12))moving=b;
-                else if(time-twoStarted>=80 && b.maxTravel<=dp(6) && a.maxTravel>=dp(12))moving=a;
-                if(moving!=null) {
-                    for(Map.Entry<Integer,Point> entry:points.entrySet())if(entry.getValue()==moving)movingId=entry.getKey();
-                    mode=Mode.LEFT; lastX=moving.startX; lastY=moving.startY;
-                    output.beginDrag(1,lastX,lastY); dragMove(moving.x,moving.y);
-                } else if(time-twoStarted>=80 && (a.maxTravel>dp(28) || b.maxTravel>dp(28))) mode=Mode.SUPPRESSED;
+                mode = Mode.HELD;
             }
-        } else if(mode==Mode.SCROLL) {
-            output.scroll(center(false)-lastY); lastY=center(false);
-        } else if(mode==Mode.LEFT) {
-            Point p=points.get(movingId); if(p!=null)dragMove(p.x,p.y);
-        } else if(mode==Mode.WAIT_TAP || mode==Mode.SECOND_TAP) {
-            Point tapping=points.get(movingId);
-            if(!anchorStill() || (mode==Mode.SECOND_TAP && tapping!=null && tapping.maxTravel>dp(6)))mode=Mode.SUPPRESSED;
-        } else if(mode==Mode.THREE) {
-            for(Point p:points.values())if(p.maxTravel>dp(8))threeTap=false;
-            float cx=center(true), cy=center(false);
-            if(distance(cx-lastX,cy-lastY)>=dp(12)) {
-                mode=Mode.MIDDLE; threeTap=false; output.beginDrag(2,lastX,lastY); dragMove(cx,cy);
+        } else if (mode == Mode.PAIR) {
+            Point first = points.get(primaryId);
+            if (id == secondaryId && pendingStroke && first.maxTravel <= slop) {
+                // A short stroke can finish before the scroll grace expires. Commit the
+                // actual MOVE sample only, never start a press from an UP coordinate.
+                startStroke(p);
+                mode = Mode.HELD;
+            } else if (id == secondaryId && first.maxTravel <= slop) {
+                // Movement in the gap between tap and drag is deliberately a no-op.
+                // Keep the first contact usable for another attempt, without a tap on lift.
+                if (p.maxTravel <= slop) output.rightClick(cursorX, cursorY);
+                first.rebase();
+                lastX = first.x;
+                lastY = first.y;
+                mode = Mode.POINTING;
+            } else {
+                mode = Mode.SUPPRESSED;
             }
-        } else if(mode==Mode.MIDDLE) dragMove(center(true),center(false));
-        else if(mode==Mode.THREE_END) {
-            for(Point p:points.values())if(p.maxTravel>dp(8))threeTap=false;
-        }
-    }
-    /** Update final coordinates without allowing an Up event to start a new drag or scroll. */
-    public void lifting(int[] ids, float[] x, float[] y, long time) {
-        for(int i=0;i<ids.length;i++) { Point p=points.get(ids[i]); if(p!=null)p.move(x[i],y[i]); }
-        if(points.isEmpty())return;
-        if(mode==Mode.SINGLE) { Point p=first(); output.singleMove(p.x,p.y,time); }
-        else if(mode==Mode.LEFT) { Point p=points.get(movingId); if(p!=null)dragMove(p.x,p.y); }
-        else if(mode==Mode.MIDDLE)dragMove(center(true),center(false));
-        else if(mode==Mode.THREE || mode==Mode.THREE_END) {
-            for(Point p:points.values())if(p.maxTravel>dp(8))threeTap=false;
-        } else if((mode==Mode.WAIT_TAP || mode==Mode.SECOND_TAP) && !anchorStill())mode=Mode.SUPPRESSED;
-    }
-    private void dragMove(float x,float y) {
-        output.moveDrag(x,y,x-lastX,y-lastY); lastX=x; lastY=y;
-    }
-    public void decide(long time) { move(new int[0],new float[0],new float[0],time); }
-    public void up(int id,long time) {
-        Point p=points.get(id); if(p==null)return;
-        if(mode==Mode.ONE) {
-            output.singleDown(p.startX,p.startY,p.time); output.singleUp(p.x,p.y,time);
-        } else if(mode==Mode.SINGLE) output.singleUp(p.x,p.y,time);
-        else if(mode==Mode.LEFT || mode==Mode.MIDDLE) { endDrag(true); mode=Mode.SUPPRESSED; }
-        else if(mode==Mode.SCROLL)mode=Mode.SUPPRESSED;
-        else if(mode==Mode.TWO) {
-            boolean stationary=true;
-            for(Point point:points.values())if(point.maxTravel>dp(6))stationary=false;
-            if(stationary && time-p.time<=220) {
-                for(int other:points.keySet())if(other!=id)anchorId=other;
-                Point anchor=points.get(anchorId); anchorX=anchor.x; anchorY=anchor.y;
-                tapX=p.x; tapY=p.y; firstTapUp=time; mode=Mode.WAIT_TAP;
-            } else mode=Mode.SUPPRESSED;
-        } else if(mode==Mode.SECOND_TAP) {
-            if(id==movingId && time-p.time<=220 && anchorStill() && p.maxTravel<=dp(6))output.rightClick(tapX,tapY);
-            mode=Mode.SUPPRESSED;
-        } else if(mode==Mode.WAIT_TAP)mode=Mode.SUPPRESSED;
-        else if(mode==Mode.THREE)mode=Mode.THREE_END;
+        } else if (mode == Mode.MIDDLE || mode == Mode.SCROLL) {
+            endDrag(true);
+            mode = Mode.SUPPRESSED;
+        } else if (mode == Mode.THREE) mode = Mode.THREE_END;
+
         points.remove(id);
-        if(points.isEmpty()) {
-            if(mode==Mode.THREE_END && threeTap && time-threeStarted<=300)output.keyboard();
-            mode=Mode.IDLE;
+        if (points.isEmpty()) {
+            boolean keyboard = mode == Mode.THREE_END && threeTap && time - threeStarted <= 300;
+            mode = Mode.IDLE;
+            if (keyboard) output.keyboard();
         }
     }
+
     public void cancel() {
-        endDrag(false); if(mode==Mode.SINGLE)output.cancelSingle();
-        points.clear(); mode=Mode.IDLE; threeTap=false;
+        endDrag(false);
+        points.clear();
+        mode = Mode.IDLE;
+        deadline = 0;
+        threeTap = false;
     }
 }

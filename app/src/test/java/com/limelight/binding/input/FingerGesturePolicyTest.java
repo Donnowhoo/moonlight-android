@@ -7,18 +7,22 @@ import static org.junit.Assert.*;
 
 public class FingerGesturePolicyTest {
     private final List<String> events = new ArrayList<>();
-    private final FingerGesturePolicy policy = new FingerGesturePolicy(new FingerGesturePolicy.Output() {
-        public void singleDown(float x, float y, long time) { events.add("singleDown"); }
-        public void singleMove(float x, float y, long time) { events.add("singleMove"); }
-        public void singleUp(float x, float y, long time) { events.add("singleUp"); }
-        public void cancelSingle() { events.add("cancelSingle"); }
-        public void beginDrag(int button, float x, float y) { events.add("down" + button); }
-        public void moveDrag(float x, float y, float dx, float dy) { events.add("move"); }
+    private float targetX, targetY, movedX, movedY, scrolled;
+    private final FingerGesturePolicy.Output sink = new FingerGesturePolicy.Output() {
+        public void tap(float x, float y, long downTime, long upTime) { events.add("tap"); }
+        public void point(float x, float y, float dx, float dy) { events.add("point"); }
+        public void beginDrag(int button, float x, float y) {
+            targetX=x; targetY=y; events.add("down" + button);
+        }
+        public void moveDrag(float dx, float dy) {
+            movedX+=dx; movedY+=dy; events.add("move");
+        }
         public void endDrag(int button, boolean complete) { events.add("up" + button); }
-        public void scroll(float dy) { events.add("scroll"); }
-        public void rightClick(float x, float y) { events.add("right"); }
+        public void scroll(float dy) { scrolled+=dy; events.add("scroll"); }
+        public void rightClick(float x, float y) { targetX=x; targetY=y; events.add("right"); }
         public void keyboard() { events.add("keyboard"); }
-    }, 1);
+    };
+    private FingerGesturePolicy policy = new FingerGesturePolicy(sink, 1, 8);
     private void down(int id, float x, float y, long t) { policy.down(id, x, y, t); }
     private void move(long t, float... points) {
         int n = points.length / 3; int[] ids = new int[n]; float[] x = new float[n], y = new float[n];
@@ -37,14 +41,19 @@ public class FingerGesturePolicyTest {
         move(60,5,0,12,9,60,30);
         assertFalse(events.contains("down1"));
     }
-    @Test public void stationaryAnchorCanBeEitherPointer() {
-        for (boolean firstMoves : new boolean[]{true,false}) {
-            events.clear(); policy.cancel(); events.clear();
-            down(5,0,0,0); down(9,40,0,20);
-            move(100,5,firstMoves?20:0,0,9,firstMoves?40:60,0);
-            assertEquals(List.of("down1","move"), events);
-            policy.up(5,100); assertEquals("up1",events.get(events.size()-1));
-        }
+    @Test public void firstFingerOwnsDragWhileSecondCanLiftAndRejoinAnywhere() {
+        down(9,10,10,0); move(120,9,100,80);
+        events.clear();
+        down(2,500,50,400); move(430,2,520,50,9,101,80);
+        policy.up(2,450);
+        assertEquals(List.of("down1","move"),events);
+        assertEquals(100,targetX,0); assertEquals(80,targetY,0);
+        policy.decide(60000); move(60001,9,160,50);
+        down(4,25,300,61000); move(61001,9,165,55,4,26,303); policy.up(4,61002);
+        down(2,850,400,62000); move(62040,9,170,55,2,830,430);
+        policy.up(9,62041); policy.up(2,62050);
+        assertEquals(List.of("down1","move","move","up1"),events);
+        assertEquals(0,movedX,0); assertEquals(30,movedY,0);
     }
     @Test public void ambiguousOppositeMotionCannotFlipIntoDrag() {
         down(0,0,0,0); down(1,40,0,10); move(30,0,0,10,1,40,-10);
@@ -52,20 +61,34 @@ public class FingerGesturePolicyTest {
         move(100,0,0,35,1,40,-35); policy.up(1,180); policy.up(0,190);
         assertTrue(events.isEmpty());
     }
-    @Test public void anchorAndTwoTapsProduceExactlyOneRightClick() {
-        down(0,0,0,0); down(1,40,0,20); policy.up(1,90);
-        down(7,42,0,170); policy.up(7,230); policy.up(0,250);
+    @Test public void oneSecondaryTapWithTremorRightClicksAtFirstCursor() {
+        down(8,10,20,0); move(150,8,150,210);
+        events.clear();
+        down(3,300,700,200);
+        move(235,3,303,704,8,149,212); move(270,8,153,210,3,300,692);
+        policy.up(3,300); policy.up(8,320);
         assertEquals(List.of("right"),events);
+        assertEquals(150,targetX,0); assertEquals(210,targetY,0);
     }
-    @Test public void secondPointerMayBeTheAnchor() {
+    @Test public void firstLiftBeforeSecondIsNeverARightClick() {
         down(0,0,0,0); down(1,40,0,20); policy.up(0,90);
         down(7,1,0,170); policy.up(7,230); policy.up(1,250);
-        assertEquals(List.of("right"),events);
-    }
-    @Test public void movingAnchorCancelsRightClickCandidate() {
-        down(0,0,0,0); down(1,40,0,20); policy.up(1,90);
-        move(100,0,8,0); down(7,40,0,170); policy.up(7,230); policy.up(0,250);
         assertTrue(events.isEmpty());
+    }
+    @Test public void ambiguousMovementAndReturnNeverBecomeTap() {
+        down(0,0,0,0); down(1,40,0,20);
+        move(55,0,0,0,1,49,0); move(70,0,0,0,1,40,0);
+        policy.up(1,90); policy.up(0,100);
+        assertTrue(events.isEmpty());
+    }
+    @Test public void nearMissAllowsAnotherStrokeWithoutLiftingAnchor() {
+        down(9,20,50,0); down(2,40,0,300);
+        move(340,9,20,50,2,50,0); policy.up(2,350);
+        assertTrue(events.isEmpty());
+        down(8,20,30,400); move(460,8,20,46,9,20,50);
+        policy.up(8,470); policy.up(9,500);
+        assertEquals(List.of("down1","move","up1"),events);
+        assertEquals(16,movedY,0);
     }
     @Test public void thirdContactReleasesLeftBeforeMiddleAndLiftReleasesMiddle() {
         down(0,0,0,0); down(1,40,0,20); move(100,0,0,0,1,60,0);
@@ -86,7 +109,7 @@ public class FingerGesturePolicyTest {
     }
     @Test public void liftCoordinatesNeverStartDrag() {
         down(0,0,0,0);down(1,40,0,20);
-        policy.lifting(new int[]{0,1},new float[]{0,60},new float[]{0,0},120);
+        policy.contactChange(new int[]{0,1},new float[]{0,60},new float[]{0,0});
         policy.up(1,120);policy.up(0,140);
         assertTrue(events.isEmpty());
     }
@@ -102,9 +125,99 @@ public class FingerGesturePolicyTest {
         move(60,0,0,18,1,40,12);
         assertEquals(List.of("scroll"),events);
     }
-    @Test public void lateSecondTapAndLongTapDoNotRightClick() {
-        down(0,0,0,0);down(1,40,0,20);policy.up(1,90);
-        down(2,40,0,500);policy.up(2,550);policy.up(0,580);
+    @Test public void staggeredVerticalMotionScrollsByAverageAndStopsOnLift() {
+        down(7,30,80,0); down(1,70,100,100);
+        move(380,7,30,80,1,71,84);
         assertTrue(events.isEmpty());
+        move(430,7,28,70,1,71,80);
+        move(450,1,70,70,7,26,64);
+        policy.up(7,480); move(500,1,70,40); policy.up(1,530);
+        assertEquals(List.of("scroll","scroll"),events);
+        assertEquals(-23,scrolled,0);
+    }
+    @Test public void primaryAlreadyAimedCannotTurnIntoScroll() {
+        down(5,0,0,0); move(45,5,25,0); events.clear();
+        down(1,40,0,80); move(100,5,25,9,1,40,20);
+        policy.up(1,110); policy.up(5,120);
+        assertEquals(List.of("down1","move","up1"),events);
+    }
+    @Test public void cancelWithOnlyAnchorRemainingReleasesExactlyOnce() {
+        down(0,0,0,0); down(1,40,0,300);
+        move(330,0,0,0,1,52,0); policy.up(1,350);
+        policy.cancel(); policy.cancel(); policy.up(0,1000);
+        assertEquals(List.of("down1","move","up1"),events);
+    }
+    @Test public void singleTapAndPointerMotionNeverMixButtons() {
+        down(7,12,20,0); move(30,7,15,22); policy.up(7,50);
+        down(7,12,20,90); policy.up(7,130);
+        down(5,12,20,250); move(350,5,30,20); policy.decide(1500); policy.up(5,1600);
+        assertEquals(List.of("tap","tap","point"),events);
+    }
+    @Test public void toleranceUsesLargerOfSystemSlopAndDensityFloor() {
+        for (int deviceSlop : new int[]{10,20}) {
+            events.clear();
+            policy = new FingerGesturePolicy(sink, 2, deviceSlop);
+            int radius = Math.max(16,deviceSlop);
+            down(3,0,0,0); down(7,50,0,300);
+            for (int i=0;i<30;i++) move(301+i,3,2,1,7,50+(i%2==0 ? radius : -radius),0);
+            policy.up(7,450); policy.up(3,460);
+            assertEquals(List.of("right"),events);
+            down(3,0,0,500); down(7,50,0,700);
+            move(710,3,0,1,7,50+radius*1.5f,0);
+            policy.up(7,720); policy.up(3,730);
+            assertEquals(List.of("right","down1","move","up1"),events);
+        }
+    }
+    @Test public void twoFingerTapUsesRadialDistanceEvenForDiagonalMotion() {
+        down(0,0,0,0); down(1,40,0,30);
+        move(40,0,0,0,1,46,6); policy.up(1,100); policy.up(0,120);
+        assertTrue(events.isEmpty());
+    }
+    @Test public void recontactWithNewIdCanDragAgainAfterRightClick() {
+        down(5,5,5,0); down(8,60,5,200); policy.up(8,260);
+        move(380,5,20,5); down(12,120,90,410);
+        move(430,12,120,110,5,20,5); policy.up(12,480);
+        down(6,200,100,520); policy.up(6,530); policy.up(5,540);
+        assertEquals(List.of("right","point","down1","move","up1"),events);
+    }
+    @Test public void simultaneousFingersCanRestThenScrollInEitherDirection() {
+        down(0,20,80,0); down(1,70,80,150);
+        move(600,1,72,94,0,21,90);
+        move(720,0,19,78,1,72,76);
+        assertEquals(-3,scrolled,0);
+        assertEquals(0,policy.decisionTime());
+        policy.up(1,800); move(820,0,30,130); policy.up(0,850);
+        assertEquals(List.of("scroll","scroll"),events);
+    }
+    @Test public void lateJoinDoesNotScrollOrRightClickOnParallelSwipe() {
+        down(0,0,0,0); down(1,40,0,151);
+        move(180,0,0,24,1,40,22); policy.up(1,190); policy.up(0,201);
+        assertTrue(events.isEmpty());
+    }
+    @Test public void verticalDragWaitsForLaggingFingerOnlyOnCloseJoin() {
+        down(5,0,0,0); down(9,40,0,60);
+        move(300,5,0,1,9,40,16);
+        assertEquals(390,policy.decisionTime());
+        policy.decide(389); assertTrue(events.isEmpty());
+        policy.decide(390);
+        assertEquals(0,policy.decisionTime());
+        move(450,5,0,21,9,40,35);
+        policy.up(9,460); policy.up(5,480);
+        assertEquals(List.of("down1","move","move","up1"),events);
+        assertEquals(35,movedY,0);
+    }
+    @Test public void shortVerticalStrokeDuringGraceUsesOnlyRealMove() {
+        down(0,0,0,0); down(1,40,0,20); move(45,0,0,1,1,40,-20);
+        policy.contactChange(new int[]{0,1},new float[]{0,40},new float[]{1,-60});
+        policy.up(1,65); policy.decide(200);
+        assertEquals(List.of("down1","move"),events);
+        assertEquals(-20,movedY,0);
+        policy.up(0,225); assertEquals("up1",events.get(2));
+    }
+    @Test public void cancelDuringScrollGraceDoesNotPressOnNextContact() {
+        down(0,0,0,0); down(1,40,0,30); move(50,0,0,0,1,40,20);
+        policy.cancel(); assertFalse(policy.hasContacts()); assertEquals(0,policy.decisionTime());
+        down(0,0,0,60); policy.decide(145); policy.up(0,155);
+        assertEquals(List.of("tap"),events);
     }
 }

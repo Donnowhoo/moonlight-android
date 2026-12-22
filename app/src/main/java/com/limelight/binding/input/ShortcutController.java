@@ -65,8 +65,14 @@ public final class ShortcutController {
     }
     public void gestureRightClick() {
         userInput(); if (!ready()) return;
+        finishRightClick();
         input.mouse("bar", MouseButtonPacket.BUTTON_RIGHT, true, false);
-        handler.removeCallbacks(rightUp); handler.postDelayed(rightUp, 100);
+        handler.postDelayed(rightUp, 100);
+    }
+    // A rapid second tap or drag must not be merged into the previous 100 ms click.
+    public void finishRightClick() {
+        handler.removeCallbacks(rightUp);
+        input.mouse("bar", MouseButtonPacket.BUTTON_RIGHT, false, true);
     }
     public void repeat(int key) {
         stopRepeat(); tap(key);
