@@ -2,9 +2,11 @@ package com.limelight.nvstream.mdns;
 
 import android.annotation.TargetApi;
 import android.content.Context;
+import android.net.Network;
 import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
 import android.os.Build;
+import android.util.Pair;
 
 import com.limelight.LimeLog;
 
@@ -24,8 +26,27 @@ public class NsdManagerDiscoveryAgent extends MdnsDiscoveryAgent {
     private final Object listenerLock = new Object();
     private NsdManager.DiscoveryListener pendingListener;
     private NsdManager.DiscoveryListener activeListener;
-    private final HashMap<String, NsdManager.ServiceInfoCallback> serviceCallbacks = new HashMap<>();
-    private final ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+    private final HashMap<Pair<String, Network>, NsdManager.ServiceInfoCallback> serviceCallbacks = new HashMap<>();
+    private final ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 5, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+
+    private static Pair<String, Network> serviceKey(NsdServiceInfo info) {
+        return Pair.create(info.getServiceName(), info.getNetwork());
+    }
+
+    private void unregister(NsdManager.ServiceInfoCallback callback) {
+        try {
+            nsdManager.unregisterServiceInfoCallback(callback);
+        } catch (IllegalArgumentException ignored) {
+            // A failed asynchronous registration may already have been removed by NSD.
+        }
+    }
+
+    private void clearServiceCallbacks() {
+        for (NsdManager.ServiceInfoCallback callback : serviceCallbacks.values()) {
+            unregister(callback);
+        }
+        serviceCallbacks.clear();
+    }
 
     private NsdManager.DiscoveryListener createDiscoveryListener() {
         return new NsdManager.DiscoveryListener() {
@@ -56,6 +77,7 @@ public class NsdManagerDiscoveryAgent extends MdnsDiscoveryAgent {
                     }
 
                     activeListener = null;
+                    clearServiceCallbacks();
                 }
             }
 
@@ -85,6 +107,7 @@ public class NsdManagerDiscoveryAgent extends MdnsDiscoveryAgent {
                     }
 
                     activeListener = null;
+                    clearServiceCallbacks();
                 }
             }
 
@@ -97,17 +120,26 @@ public class NsdManagerDiscoveryAgent extends MdnsDiscoveryAgent {
                         return;
                     }
 
+                    Pair<String, Network> key = serviceKey(nsdServiceInfo);
+                    if (serviceCallbacks.containsKey(key)) return;
                     LimeLog.info("NSD: Machine appeared: " + nsdServiceInfo.getServiceName());
 
                     NsdManager.ServiceInfoCallback serviceInfoCallback = new NsdManager.ServiceInfoCallback() {
                         @Override
                         public void onServiceInfoCallbackRegistrationFailed(int errorCode) {
+                            synchronized (listenerLock) {
+                                if (!serviceCallbacks.remove(key, this)) return;
+                            }
                             LimeLog.severe("NSD: Service info callback registration failed: " + errorCode);
                             listener.notifyDiscoveryFailure(new RuntimeException("onServiceInfoCallbackRegistrationFailed(): " + errorCode));
                         }
 
                         @Override
                         public void onServiceUpdated(NsdServiceInfo nsdServiceInfo) {
+                            // Do not hold the lock across the host probe, which can block.
+                            synchronized (listenerLock) {
+                                if (serviceCallbacks.get(key) != this) return;
+                            }
                             LimeLog.info("NSD: Machine resolved: " + nsdServiceInfo.getServiceName());
                             reportNewComputer(nsdServiceInfo.getServiceName(), nsdServiceInfo.getPort(),
                                     getV4Addrs(nsdServiceInfo.getHostAddresses()),
@@ -124,7 +156,7 @@ public class NsdManagerDiscoveryAgent extends MdnsDiscoveryAgent {
                     };
 
                     nsdManager.registerServiceInfoCallback(nsdServiceInfo, executor, serviceInfoCallback);
-                    serviceCallbacks.put(nsdServiceInfo.getServiceName(), serviceInfoCallback);
+                    serviceCallbacks.put(key, serviceInfoCallback);
                 }
             }
 
@@ -139,9 +171,9 @@ public class NsdManagerDiscoveryAgent extends MdnsDiscoveryAgent {
 
                     LimeLog.info("NSD: Machine lost: " + nsdServiceInfo.getServiceName());
 
-                    NsdManager.ServiceInfoCallback serviceInfoCallback = serviceCallbacks.remove(nsdServiceInfo.getServiceName());
+                    NsdManager.ServiceInfoCallback serviceInfoCallback = serviceCallbacks.remove(serviceKey(nsdServiceInfo));
                     if (serviceInfoCallback != null) {
-                        nsdManager.unregisterServiceInfoCallback(serviceInfoCallback);
+                        unregister(serviceInfoCallback);
                     }
                 }
             }
@@ -151,6 +183,8 @@ public class NsdManagerDiscoveryAgent extends MdnsDiscoveryAgent {
     public NsdManagerDiscoveryAgent(Context context, MdnsDiscoveryListener listener) {
         super(listener);
         this.nsdManager = context.getSystemService(NsdManager.class);
+        // Retire the idle worker without rejecting late framework callbacks or a restart.
+        executor.allowCoreThreadTimeOut(true);
     }
 
     @Override
@@ -185,10 +219,7 @@ public class NsdManagerDiscoveryAgent extends MdnsDiscoveryAgent {
             }
 
             // Unregister all service info callbacks
-            for (NsdManager.ServiceInfoCallback callback : serviceCallbacks.values()) {
-                nsdManager.unregisterServiceInfoCallback(callback);
-            }
-            serviceCallbacks.clear();
+            clearServiceCallbacks();
         }
     }
 

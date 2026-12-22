@@ -161,20 +161,20 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private WifiManager.WifiLock highPerfWifiLock;
     private WifiManager.WifiLock lowLatencyWifiLock;
 
-    private boolean connectedToUsbDriverService = false;
+    private boolean usbDriverBound;
     private ServiceConnection usbDriverServiceConnection = new ServiceConnection() {
         @Override
         public void onServiceConnected(ComponentName componentName, IBinder iBinder) {
+            if (!usbDriverBound || isFinishing() || isDestroyed()) return;
             UsbDriverService.UsbDriverBinder binder = (UsbDriverService.UsbDriverBinder) iBinder;
             binder.setListener(controllerHandler);
             binder.setStateListener(Game.this);
             binder.start();
-            connectedToUsbDriverService = true;
         }
 
         @Override
         public void onServiceDisconnected(ComponentName componentName) {
-            connectedToUsbDriverService = false;
+            // The binding is still owned until unbindService(), even on disconnect.
         }
     };
 
@@ -549,7 +549,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         if (prefConfig.usbDriver) {
             // Start the USB driver
-            bindService(new Intent(this, UsbDriverService.class),
+            usbDriverBound = bindService(new Intent(this, UsbDriverService.class),
                     usbDriverServiceConnection, Service.BIND_AUTO_CREATE);
         }
 
@@ -1125,8 +1125,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             highPerfWifiLock.release();
         }
 
-        if (connectedToUsbDriverService) {
-            // Unbind from the discovery service
+        if (usbDriverBound) {
+            usbDriverBound = false;
             unbindService(usbDriverServiceConnection);
         }
 

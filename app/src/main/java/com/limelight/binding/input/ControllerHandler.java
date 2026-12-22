@@ -126,7 +126,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
     private final HandlerThread backgroundHandlerThread;
     private final Handler backgroundThreadHandler;
     private boolean hasGameController;
-    private boolean stopped = false;
+    private volatile boolean stopped = false;
 
     private final PreferenceConfiguration prefConfig;
     private short currentControllers, initialControllers;
@@ -279,6 +279,10 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
 
         // Unregister our input device callbacks
         inputManager.unregisterInputDeviceListener(this);
+
+        // Device ID 0 (and some virtual devices) bypasses both device maps.
+        // Its 50 ms mouse-emulation loop must be cancelled too.
+        defaultContext.destroy();
 
         for (int i = 0; i < inputDeviceContexts.size(); i++) {
             InputDeviceContext deviceContext = inputDeviceContexts.valueAt(i);
@@ -1207,6 +1211,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
     }
 
     private void sendControllerInputPacket(GenericControllerContext originalContext) {
+        if (stopped) return;
         assignControllerNumberIfNeeded(originalContext);
 
         // Take the context's controller number and fuse all inputs with the same number
@@ -2893,7 +2898,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         public final Runnable mouseEmulationRunnable = new Runnable() {
             @Override
             public void run() {
-                if (!mouseEmulationActive) {
+                if (stopped || !mouseEmulationActive) {
                     return;
                 }
 
@@ -3006,19 +3011,24 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
 
         public long startDownTime = 0;
 
+        private volatile boolean destroyed;
         public final Runnable batteryStateUpdateRunnable = new Runnable() {
             @Override
             public void run() {
+                if (destroyed || stopped) return;
                 sendControllerBatteryPacket(InputDeviceContext.this);
 
-                // Requeue the callback
-                backgroundThreadHandler.postDelayed(this, BATTERY_RECHECK_INTERVAL_MS);
+                // The device may have been removed while reading battery state.
+                if (!destroyed && !stopped) {
+                    backgroundThreadHandler.postDelayed(this, BATTERY_RECHECK_INTERVAL_MS);
+                }
             }
         };
 
         public final Runnable enableSensorRunnable = new Runnable() {
             @Override
             public void run() {
+                if (destroyed || stopped) return;
                 // Turn back on any sensors that should be reporting but are currently unregistered
                 if (accelReportRateHz != 0 && accelListener == null) {
                     handleSetMotionEventState(controllerNumber, MoonBridge.LI_MOTION_TYPE_ACCEL, accelReportRateHz);
@@ -3033,6 +3043,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             @TargetApi(Build.VERSION_CODES.S)
             @Override
             public void run() {
+                if (destroyed || stopped) return;
                 try {
                     LightState lightState = new LightState.Builder().setColor(ledArgbValue).build();
 
@@ -3063,6 +3074,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
 
         @Override
         public void destroy() {
+            destroyed = true;
             super.destroy();
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && vibratorManager != null) {

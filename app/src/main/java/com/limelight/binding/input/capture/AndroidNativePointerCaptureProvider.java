@@ -4,7 +4,6 @@ import android.annotation.TargetApi;
 import android.app.Activity;
 import android.hardware.input.InputManager;
 import android.os.Build;
-import android.os.Handler;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
@@ -17,6 +16,14 @@ import android.view.View;
 public class AndroidNativePointerCaptureProvider extends AndroidPointerIconCaptureProvider implements InputManager.InputDeviceListener {
     private final InputManager inputManager;
     private final View targetView;
+    private final Runnable recapture = this::recaptureIfFocused;
+
+    private void recaptureIfFocused() {
+        if (isCapturing && !isCursorVisible && targetView.hasWindowFocus() &&
+                !targetView.hasPointerCapture() && hasCaptureCompatibleInputDevice()) {
+            targetView.requestPointerCapture();
+        }
+    }
 
     public AndroidNativePointerCaptureProvider(Activity activity, View targetView) {
         super(activity, targetView);
@@ -63,6 +70,7 @@ public class AndroidNativePointerCaptureProvider extends AndroidPointerIconCaptu
 
     @Override
     public void showCursor() {
+        targetView.removeCallbacks(recapture);
         super.showCursor();
 
         // It is important to unregister the listener *before* releasing pointer capture,
@@ -86,7 +94,17 @@ public class AndroidNativePointerCaptureProvider extends AndroidPointerIconCaptu
     }
 
     @Override
+    public void destroy() {
+        // Backgrounding can finish the activity after onPause(), skipping the
+        // normal finishing-only disableCapture(). Never retain its view.
+        targetView.removeCallbacks(recapture);
+        if (isCapturing) disableCapture();
+        super.destroy();
+    }
+
+    @Override
     public void onWindowFocusChanged(boolean focusActive) {
+        targetView.removeCallbacks(recapture);
         // NB: We have to check cursor visibility here because Android pointer capture
         // doesn't support capturing the cursor while it's visible. Enabling pointer
         // capture implicitly hides the cursor.
@@ -98,15 +116,7 @@ public class AndroidNativePointerCaptureProvider extends AndroidPointerIconCaptu
         // we have to delay a bit before requesting capture because otherwise
         // we'll hit the "requestPointerCapture called for a window that has no focus"
         // error and it will not actually capture the cursor.
-        Handler h = new Handler();
-        h.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                if (hasCaptureCompatibleInputDevice()) {
-                    targetView.requestPointerCapture();
-                }
-            }
-        }, 500);
+        targetView.postDelayed(recapture, 500);
     }
 
     @Override
@@ -144,9 +154,7 @@ public class AndroidNativePointerCaptureProvider extends AndroidPointerIconCaptu
     @Override
     public void onInputDeviceAdded(int deviceId) {
         // Check if we've added a capture-compatible device
-        if (!targetView.hasPointerCapture() && hasCaptureCompatibleInputDevice()) {
-            targetView.requestPointerCapture();
-        }
+        recaptureIfFocused();
     }
 
     @Override
