@@ -134,6 +134,11 @@
         <CheckBoxPreference android:key="checkbox_touch_work_gestures" android:defaultValue="true"
             android:dependency="checkbox_touch_enhancements"
             android:title="@string/touch_work_gestures" android:summary="@string/touch_work_gestures_summary" />
+        <com.limelight.preferences.SeekBarPreference android:key="seekbar_touch_scroll_percent"
+            android:dependency="checkbox_touch_work_gestures" android:defaultValue="100" android:max="200"
+            seekbar:min="50" seekbar:step="5" android:title="@string/touch_scroll_percent"
+            android:summary="@string/touch_scroll_hint" android:dialogMessage="@string/touch_scroll_hint"
+            android:text="%" />
         <CheckBoxPreference android:key="checkbox_shortcut_bar" android:defaultValue="true"
             android:dependency="checkbox_touch_enhancements"
             android:title="@string/shortcut_enable" android:summary="@string/shortcut_enable_summary" />

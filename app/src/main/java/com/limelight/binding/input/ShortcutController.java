@@ -73,6 +73,12 @@ public final class ShortcutController {
     public void rightClick() {
         barInput(); gestureRightClick();
     }
+    // This runs inside the gesture recognizer. barInput() would recursively
+    // cancel the contact that is currently being released.
+    public void gestureEdit(int key) {
+        userInput();
+        if (ready() && input.modifiers() == 0) input.chord(0xA2, key);
+    }
     public void gestureRightClick() {
         userInput(); if (!ready()) return;
         finishRightClick();

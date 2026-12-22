@@ -32,7 +32,7 @@ def main():
     }
     # Require every declared F3/gesture test, not just the presence of a green report.
     suites = ("ShortcutInputTest", "ClipboardTextTest", "ClipboardTyperTest",
-              "TouchMouseStateTest", "FingerGesturePolicyTest")
+              "TouchMouseStateTest", "FingerGesturePolicyTest", "KineticScrollTest")
     for suite in suites:
         source = Path("app/src/test/java/com/limelight/binding/input") / f"{suite}.java"
         names = re.findall(r"@Test\s+public\s+void\s+(\w+)\s*\(", source.read_text(encoding="utf-8"))

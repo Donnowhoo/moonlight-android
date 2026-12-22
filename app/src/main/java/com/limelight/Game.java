@@ -1241,6 +1241,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
         if (shortcuts != null) {
             shortcuts.userInput();
+            if (down && fingerGestures != null) fingerGestures.stopScroll();
             shortcuts.mouse("physical:mouse", button, down, !down);
         }
         else if (down) conn.sendMouseButtonDown(button);
@@ -1444,6 +1445,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     @Override
     public boolean handleKeyDown(KeyEvent event) {
         if (shortcuts != null) {
+            if (fingerGestures != null) fingerGestures.stopScroll();
             shortcuts.userInput();
             if (!shortcutFocused || !connected || isHidingOverlays) return false;
         }
@@ -2064,6 +2066,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 }
 
                 if (event.getActionMasked() == MotionEvent.ACTION_SCROLL) {
+                    if (fingerGestures != null) fingerGestures.stopScroll();
                     // Send the vertical scroll packet
                     conn.sendMouseHighResScroll((short)(event.getAxisValue(MotionEvent.AXIS_VSCROLL) * 120));
                     conn.sendMouseHighResHScroll((short)(event.getAxisValue(MotionEvent.AXIS_HSCROLL) * 120));

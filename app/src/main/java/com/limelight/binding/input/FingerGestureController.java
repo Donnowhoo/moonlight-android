@@ -18,7 +18,37 @@ public final class FingerGestureController {
     private final FingerGesturePolicy policy;
     private final Host host;
     private final TouchContext[] legacy;
-    private float scrollRemainder, remainderX, remainderY;
+    private final View stream;
+    private final NvConnection conn;
+    private final KineticScroll scroll;
+    private boolean framePending, braking;
+    private float remainderX, remainderY;
+    private final Runnable scrollFrame = new Runnable() {
+        @Override public void run() {
+            framePending = false;
+            if (!host.canSend() || !stream.isShown()) {
+                stopScroll();
+                return;
+            }
+            short amount = scroll.frame(SystemClock.uptimeMillis());
+            if (amount != 0) conn.sendMouseHighResScroll(amount);
+            requestFrame();
+        }
+    };
+
+    private void requestFrame() {
+        if (!framePending && scroll.active()) {
+            framePending = true;
+            stream.postOnAnimation(scrollFrame);
+        }
+    }
+
+    public void stopScroll() {
+        if (framePending) stream.removeCallbacks(scrollFrame);
+        framePending = false;
+        scroll.cancel();
+    }
+
     private boolean positioned;
     private boolean waitForNewContact;
     private int[] ids = new int[0];
@@ -35,6 +65,9 @@ public final class FingerGestureController {
     public FingerGestureController(NvConnection conn, ShortcutController shortcuts, View stream,
                                    TouchContext[] legacy, PreferenceConfiguration config, Host host) {
         this.host = host;
+        this.stream = stream;
+        this.conn = conn;
+        scroll = new KineticScroll(config.touchScrollPercent);
         this.legacy = legacy;
         final float density = stream.getResources().getDisplayMetrics().density;
         int slop = ViewConfiguration.get(stream.getContext()).getScaledTouchSlop();
@@ -42,6 +75,7 @@ public final class FingerGestureController {
             private float directX, directY;
 
             public void tap(float x, float y, long downTime, long upTime) {
+                if (braking) return; // A tap to stop momentum never clicks through.
                 // Only confirmed taps enter the original 100 ms click/double-click path.
                 // Calling touchDown during pointing would also arm the legacy drag timer.
                 shortcuts.finishRightClick();
@@ -100,16 +134,13 @@ public final class FingerGestureController {
                 shortcuts.mouse("gesture", (byte)button, false, complete);
             }
 
-            public void scroll(float dy) {
-                // 48 dp equals one 120-unit wheel detent; preserve fractional high-resolution units.
-                scrollRemainder += dy * 120f / (48f * density);
-                int units = (int)scrollRemainder;
-                scrollRemainder -= units;
-                while (units != 0) {
-                    int part = Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, units));
-                    conn.sendMouseHighResScroll((short)part);
-                    units -= part;
-                }
+            public void scroll(float dy, long time, long elapsed) {
+                scroll.sample(time, dy / density, elapsed);
+                requestFrame();
+            }
+
+            public void edit(int key) {
+                shortcuts.gestureEdit(key);
             }
 
             public void rightClick(float x, float y) {
@@ -146,7 +177,9 @@ public final class FingerGestureController {
             if (policy.hasContacts()) cancel();
             waitForNewContact = false;
             positioned = false;
-            scrollRemainder = remainderX = remainderY = 0;
+            braking = scroll.coasting();
+            stopScroll();
+            remainderX = remainderY = 0;
         } else if (waitForNewContact) return true;
 
         // Reuse buffers for every move in a stroke. Pointer indices can change at any time.
@@ -172,6 +205,7 @@ public final class FingerGestureController {
         }
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
             if (action == MotionEvent.ACTION_POINTER_DOWN) {
+                stopScroll();
                 policy.contactChange(ids, x, y);
                 cancelLegacy();
             }
@@ -179,6 +213,10 @@ public final class FingerGestureController {
         } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
             policy.contactChange(ids, x, y);
             policy.up(ids[index], event.getEventTime());
+            if (action == MotionEvent.ACTION_POINTER_UP) {
+                scroll.release(event.getEventTime());
+                requestFrame();
+            }
         } else if (action == MotionEvent.ACTION_MOVE) {
             policy.move(ids, x, y, event.getEventTime());
         }
@@ -192,6 +230,8 @@ public final class FingerGestureController {
         scheduled = 0;
         policy.cancel();
         cancelLegacy();
-        scrollRemainder = remainderX = remainderY = 0;
+        stopScroll();
+        braking = false;
+        remainderX = remainderY = 0;
     }
 }

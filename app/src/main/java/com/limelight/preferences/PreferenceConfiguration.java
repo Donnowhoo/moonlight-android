@@ -148,6 +148,7 @@ public class PreferenceConfiguration {
     public boolean touchscreenTrackpad;
     public boolean shortcutBar;
     public boolean touchGestures;
+    public int touchScrollPercent;
     public int shortcutBarOpacity;
     public java.util.Set<String> shortcutGroups;
     public MoonBridge.AudioConfiguration audioConfiguration;
@@ -601,6 +602,7 @@ public class PreferenceConfiguration {
                 prefs.getBoolean("checkbox_touch_work_gestures", true);
         config.shortcutBar = prefs.getBoolean("checkbox_touch_enhancements", true) &&
                 prefs.getBoolean("checkbox_shortcut_bar", true);
+        config.touchScrollPercent = prefs.getInt("seekbar_touch_scroll_percent", 100);
         config.shortcutBarOpacity = Math.max(30, Math.min(100, prefs.getInt("seekbar_shortcut_bar_opacity", 85)));
         config.shortcutGroups = new java.util.HashSet<>(prefs.getStringSet("list_shortcut_groups",
                 new java.util.HashSet<>(java.util.Arrays.asList("edit", "navigation", "modifiers", "korean", "system", "clipboard"))));

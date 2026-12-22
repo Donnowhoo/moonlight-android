@@ -12,14 +12,15 @@ public final class FingerGesturePolicy {
         void beginDrag(int button, float x, float y);
         void moveDrag(float dx, float dy);
         void endDrag(int button, boolean completes);
-        void scroll(float dy);
+        void scroll(float dy, long time, long elapsed);
+        void edit(int key);
         void rightClick(float x, float y);
         void keyboard();
     }
 
     private static final int JOIN_MS = 150;
     private static final int SCROLL_GRACE_MS = 90;
-    private enum Mode { IDLE, ONE, POINTING, PAIR, SCROLL, DRAG, HELD, RESUME, THREE, MIDDLE, THREE_END, SUPPRESSED }
+    private enum Mode { IDLE, ONE, POINTING, PAIR, SCROLL, DRAG, HELD, RESUME, THREE, EDIT, MIDDLE, THREE_END, SUPPRESSED }
 
     private static final class Point {
         float x, y, startX, startY, maxTravel;
@@ -52,7 +53,9 @@ public final class FingerGesturePolicy {
 
     private final Map<Integer, Point> points = new LinkedHashMap<>();
     private final Output output;
-    private final float slop, dragThreshold;
+    private final float slop, dragThreshold, editDistance;
+    private long scrollTime;
+    private int editKey;
     private Mode mode = Mode.IDLE;
     private int primaryId, secondaryId;
     private float cursorX, cursorY, lastX, lastY;
@@ -64,6 +67,7 @@ public final class FingerGesturePolicy {
         this.output = output;
         slop = Math.max(8 * Math.max(0.1f, density), systemTouchSlop);
         dragThreshold = 1.5f * slop;
+        editDistance = 48 * Math.max(0.1f, density);
     }
 
     private static float distance(float x, float y) {
@@ -127,6 +131,7 @@ public final class FingerGesturePolicy {
         pendingStroke = false;
         primary.rebase();
         mode = Mode.PAIR;
+        scrollTime = time;
         lastY = (primary.y + y) / 2;
     }
 
@@ -151,9 +156,11 @@ public final class FingerGesturePolicy {
         lastY = y;
     }
 
-    private void scroll(float y) {
-        if (y != lastY) output.scroll(y - lastY);
+    private void scroll(float y, long time) {
+        if (y == lastY) return;
+        output.scroll(y - lastY, time, time - scrollTime);
         lastY = y;
+        scrollTime = time;
     }
 
     private void startStroke(Point second) {
@@ -185,7 +192,7 @@ public final class FingerGesturePolicy {
                     && (first.y - first.startY) * (second.y - second.startY) > 0) {
                 mode = Mode.SCROLL;
                 deadline = 0;
-                scroll((first.y + second.y) / 2);
+                scroll((first.y + second.y) / 2, time);
                 return;
             }
             if (deadline == 0 || time < deadline) return;
@@ -221,7 +228,7 @@ public final class FingerGesturePolicy {
                 classifyPair(time);
                 break;
             case SCROLL:
-                scroll(center(false));
+                scroll(center(false), time);
                 break;
             case RESUME:
             case DRAG:
@@ -230,7 +237,15 @@ public final class FingerGesturePolicy {
                 mode = Mode.DRAG;
                 dragMove(second.x, second.y);
                 break;
+            case EDIT:
+                editKey = editDirection();
+                break;
             case THREE:
+                if (threeTap && time - threeStarted >= 400) {
+                    mode = Mode.EDIT;
+                    editKey = editDirection();
+                    break;
+                }
                 checkThreeTap();
                 float cx = center(true), cy = center(false);
                 if (distance(cx - lastX, cy - lastY) >= dragThreshold) {
@@ -249,6 +264,20 @@ public final class FingerGesturePolicy {
             default:
                 break;
         }
+    }
+
+    // Use the last actual motion, never the noisy coordinates of a lift.
+    private int editDirection() {
+        float dx = center(true) - lastX, dy = center(false) - lastY;
+        boolean horizontal = Math.abs(dx) > Math.abs(dy);
+        float major = horizontal ? dx : dy;
+        if (Math.abs(major) < editDistance ||
+                Math.abs(major) < 1.5f * Math.abs(horizontal ? dy : dx)) return 0;
+        for (Point p : points.values()) {
+            float d = horizontal ? p.x - p.startX : p.y - p.startY;
+            if (d * Math.signum(major) < editDistance / 2) return 0;
+        }
+        return horizontal ? (dx < 0 ? 'C' : 'V') : (dy < 0 ? 'A' : 'Z');
     }
 
     private void checkThreeTap() {
@@ -296,6 +325,9 @@ public final class FingerGesturePolicy {
             } else {
                 mode = Mode.SUPPRESSED;
             }
+        } else if (mode == Mode.EDIT) {
+            mode = Mode.SUPPRESSED;
+            if (editKey != 0) output.edit(editKey);
         } else if (mode == Mode.MIDDLE || mode == Mode.SCROLL) {
             endDrag(true);
             mode = Mode.SUPPRESSED;

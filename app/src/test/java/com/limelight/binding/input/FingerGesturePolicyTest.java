@@ -18,7 +18,8 @@ public class FingerGesturePolicyTest {
             movedX+=dx; movedY+=dy; events.add("move");
         }
         public void endDrag(int button, boolean complete) { events.add("up" + button); }
-        public void scroll(float dy) { scrolled+=dy; events.add("scroll"); }
+        public void edit(int key) { events.add("ctrl"+key); }
+        public void scroll(float dy, long time, long elapsed) { scrolled+=dy; events.add("scroll"); }
         public void rightClick(float x, float y) { targetX=x; targetY=y; events.add("right"); }
         public void keyboard() { events.add("keyboard"); }
     };
@@ -219,5 +220,39 @@ public class FingerGesturePolicyTest {
         policy.cancel(); assertFalse(policy.hasContacts()); assertEquals(0,policy.decisionTime());
         down(0,0,0,60); policy.decide(145); policy.up(0,155);
         assertEquals(List.of("tap"),events);
+    }
+
+    @Test public void holdThenSwipeEditsOnlyOnLift() {
+        for (int key : new int[] {'C','V','A','Z'}) {
+            events.clear();
+            down(1,0,0,0); down(2,100,0,10); down(3,200,0,20);
+            int dx = key == 'C' ? -60 : key == 'V' ? 60 : 0;
+            int dy = key == 'A' ? -60 : key == 'Z' ? 60 : 0;
+            move(100,1,1,1,2,99,0,3,200,1);
+            move(430,1,dx,dy,2,100+dx,dy,3,200+dx,dy);
+            assertTrue(events.isEmpty());
+            policy.up(2,450); policy.up(1,460); policy.up(3,470);
+            assertEquals(List.of("ctrl"+key),events);
+        }
+    }
+
+    @Test public void editNeedsAllThreeAndAConfidentDirection() {
+        for (int i = 0; i < 5; i++) {
+            down(1,0,0,0); down(2,100,0,10); down(3,200,0,20);
+            int x = i == 1 ? 25 : 90, y = i == 2 ? 90 : 0;
+            move(430,1,x,y,2,100+x,y,3,i == 0 ? 200 : 200+x,y);
+            if (i == 3) policy.cancel();
+            if (i == 4) down(4,50,0,440);
+            policy.up(1,450); policy.up(2,460); policy.up(3,470); policy.up(4,480);
+            assertTrue(events.isEmpty());
+        }
+    }
+
+    @Test public void slowMiddleDragDoesNotTurnIntoEditAfterHoldTime() {
+        down(1,0,0,0); down(2,100,0,10); down(3,200,0,20);
+        move(100,1,10,0,2,110,0,3,210,0);
+        move(500,1,60,0,2,160,0,3,260,0);
+        policy.up(3,510);
+        assertEquals(List.of("down2","move","up2"), events);
     }
 }
