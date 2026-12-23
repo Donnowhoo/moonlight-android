@@ -68,6 +68,9 @@ public class ComputerDetails {
     public X509Certificate serverCert;
 
     // Transient attributes
+    public boolean authenticatedServerInfo;
+    public String serverInfoPeer;
+    public boolean hostSuppliedAddress;
     public State state;
     public AddressTuple activeAddress;
     public int httpsPort;
@@ -109,6 +112,9 @@ public class ComputerDetails {
     }
 
     public void update(ComputerDetails details) {
+        this.authenticatedServerInfo = details.authenticatedServerInfo;
+        this.serverInfoPeer = details.serverInfoPeer;
+        this.hostSuppliedAddress = details.hostSuppliedAddress;
         this.state = details.state;
         this.name = details.name;
         this.uuid = details.uuid;

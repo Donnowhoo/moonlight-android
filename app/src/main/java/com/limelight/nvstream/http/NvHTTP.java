@@ -88,6 +88,8 @@ public class NvHTTP {
     private X509TrustManager trustManager;
     private X509KeyManager keyManager;
     private X509Certificate serverCert;
+    private boolean authenticatedServerInfo;
+    private volatile String serverInfoPeer;
 
     void setServerCert(X509Certificate serverCert) {
         this.serverCert = serverCert;
@@ -185,6 +187,13 @@ public class NvHTTP {
 
         httpClientLongConnectTimeout = new OkHttpClient.Builder()
                 .connectionPool(new ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
+                .addNetworkInterceptor(chain -> {
+                    if (chain.request().isHttps() && "/serverinfo".equals(chain.request().url().encodedPath())
+                            && chain.connection() != null) {
+                        serverInfoPeer = chain.connection().socket().getInetAddress().getHostAddress();
+                    }
+                    return chain.proceed(chain.request());
+                })
                 .hostnameVerifier(hv)
                 .readTimeout(READ_TIMEOUT, TimeUnit.MILLISECONDS)
                 .connectTimeout(LONG_CONNECTION_TIMEOUT, TimeUnit.MILLISECONDS)
@@ -311,6 +320,8 @@ public class NvHTTP {
     }
     
     public String getServerInfo(boolean likelyOnline) throws IOException, XmlPullParserException {
+        authenticatedServerInfo = false;
+        serverInfoPeer = null;
         String resp;
 
         // If we believe the PC is online, give it a little extra time to respond
@@ -353,6 +364,7 @@ public class NvHTTP {
                 throw e;
             }
 
+            authenticatedServerInfo = true;
             return resp;
         }
         else {
@@ -404,7 +416,11 @@ public class NvHTTP {
     }
     
     public ComputerDetails getComputerDetails(boolean likelyOnline) throws IOException, XmlPullParserException {
-        return getComputerDetails(getServerInfo(likelyOnline));
+        ComputerDetails details = getComputerDetails(getServerInfo(likelyOnline));
+        details.authenticatedServerInfo = authenticatedServerInfo;
+        details.serverInfoPeer = authenticatedServerInfo ? serverInfoPeer : null;
+        details.hostSuppliedAddress = details.remoteAddress != null;
+        return details;
     }
 
     // This hack is Android-specific but we do it on all platforms

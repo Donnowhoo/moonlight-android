@@ -3,20 +3,14 @@ package com.limelight.computers;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.StringReader;
-import java.net.Inet4Address;
-import java.net.InetAddress;
-import java.net.UnknownHostException;
 import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.locks.Lock;
-import java.util.concurrent.locks.ReentrantLock;
 
 import com.limelight.LimeLog;
 import com.limelight.binding.PlatformBinding;
 import com.limelight.discovery.DiscoveryService;
-import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.NvApp;
 import com.limelight.nvstream.http.NvHTTP;
@@ -24,7 +18,6 @@ import com.limelight.nvstream.http.PairingManager;
 import com.limelight.nvstream.mdns.MdnsComputer;
 import com.limelight.nvstream.mdns.MdnsDiscoveryListener;
 import com.limelight.utils.CacheHelper;
-import com.limelight.utils.NetHelper;
 import com.limelight.utils.ServerHelper;
 
 import android.app.Service;
@@ -34,7 +27,6 @@ import android.content.Intent;
 import android.content.ServiceConnection;
 import android.net.ConnectivityManager;
 import android.net.Network;
-import android.net.NetworkCapabilities;
 import android.os.Binder;
 import android.os.Build;
 import android.os.IBinder;
@@ -62,7 +54,6 @@ public class ComputerManagerService extends Service {
     private volatile ComputerManagerListener listener;
     private final AtomicInteger activePolls = new AtomicInteger(0);
     private volatile boolean pollingActive;
-    private final Lock defaultNetworkLock = new ReentrantLock();
 
     private ConnectivityManager.NetworkCallback networkCallback;
 
@@ -87,7 +78,7 @@ public class ComputerManagerService extends Service {
     };
 
     // Returns true if the details object was modified
-    private boolean runPoll(ComputerDetails details, boolean newPc, int offlineCount) throws InterruptedException {
+    private boolean runPoll(ComputerDetails details, boolean newPc, int offlineCount, HostNetwork network) throws InterruptedException {
         if (!getLocalDatabaseReference()) {
             return false;
         }
@@ -99,7 +90,7 @@ public class ComputerManagerService extends Service {
 
         // Poll the machine
         try {
-            if (!pollComputer(details)) {
+            if (!pollComputer(details, network)) {
                 if (!newPc && offlineCount < pollTriesBeforeOffline) {
                     // Return without calling the listener
                     releaseLocalDatabaseReference();
@@ -136,18 +127,6 @@ public class ComputerManagerService extends Service {
                 dbManager.updateComputer(existingComputer);
             }
             else {
-                try {
-                    // If the active address is a site-local address (RFC 1918),
-                    // then use STUN to populate the external address field if
-                    // it's not set already.
-                    if (details.remoteAddress == null) {
-                        InetAddress addr = InetAddress.getByName(details.activeAddress.address);
-                        if (addr.isSiteLocalAddress()) {
-                            populateExternalAddress(details);
-                        }
-                    }
-                } catch (UnknownHostException ignored) {}
-
                 dbManager.updateComputer(details);
             }
         }
@@ -167,19 +146,25 @@ public class ComputerManagerService extends Service {
             @Override
             public void run() {
 
+                HostNetwork network = new HostNetwork(ComputerManagerService.this);
                 int offlineCount = 0;
                 while (!isInterrupted() && pollingActive && tuple.thread == this) {
                     try {
                         // Only allow one request to the machine at a time
                         synchronized (tuple.networkLock) {
                             // Check if this poll has modified the details
-                            if (!runPoll(tuple.computer, false, offlineCount)) {
+                            if (!runPoll(tuple.computer, false, offlineCount, network)) {
                                 LimeLog.warning(tuple.computer.name + " is offline (try " + offlineCount + ")");
                                 offlineCount++;
                             } else {
                                 tuple.lastSuccessfulPollMs = SystemClock.elapsedRealtime();
                                 offlineCount = 0;
                             }
+                        }
+
+                        // Publish the PC first. DNS and STUN must not hold the per-PC lock.
+                        if (offlineCount == 0 && !isInterrupted() && pollingActive && tuple.thread == this) {
+                            refreshExternalAddress(tuple, network);
                         }
 
                         // Wait until the next polling interval
@@ -192,6 +177,36 @@ public class ComputerManagerService extends Service {
         };
         t.setName("Polling thread for " + tuple.computer.name);
         return t;
+    }
+
+    private void refreshExternalAddress(PollingTuple tuple, HostNetwork network) {
+        ComputerDetails pc = tuple.computer;
+        ComputerDetails.AddressTuple active = pc.activeAddress;
+        if (pc.state != ComputerDetails.State.ONLINE || active == null || !pc.authenticatedServerInfo ||
+                pc.pairState != PairingManager.PairState.PAIRED || pc.serverCert == null || pc.hostSuppliedAddress) {
+            return;
+        }
+
+        ComputerDetails.AddressTuple oldRemote = pc.remoteAddress;
+        java.security.cert.X509Certificate certificate = pc.serverCert;
+        String address = network.discover(active.address);
+        if (address == null || Thread.currentThread().isInterrupted()) return;
+        synchronized (tuple.networkLock) {
+            if (!pollingActive || tuple.thread != Thread.currentThread() ||
+                    pc.state != ComputerDetails.State.ONLINE || !active.equals(pc.activeAddress) ||
+                    pc.hostSuppliedAddress || !pc.authenticatedServerInfo ||
+                    pc.pairState != PairingManager.PairState.PAIRED || !java.util.Objects.equals(certificate, pc.serverCert) ||
+                    !java.util.Objects.equals(oldRemote, pc.remoteAddress)) return;
+            ComputerDetails.AddressTuple remote = new ComputerDetails.AddressTuple(address, pc.guessExternalPort());
+            if (remote.equals(pc.remoteAddress) || !getLocalDatabaseReference()) return;
+            try {
+                if (dbManager.saveLearnedAddress(pc, remote)) {
+                    pc.remoteAddress = remote;
+                }
+            } finally {
+                releaseLocalDatabaseReference();
+            }
+        }
     }
 
     public class ComputerManagerBinder extends Binder {
@@ -331,67 +346,6 @@ public class ComputerManagerService extends Service {
         return false;
     }
 
-    private void populateExternalAddress(ComputerDetails details) {
-        boolean boundToNetwork = false;
-        boolean activeNetworkIsVpn = NetHelper.isActiveNetworkVpn(this);
-        ConnectivityManager connMgr = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
-
-        // Check if we're currently connected to a VPN which may send our
-        // STUN request from an unexpected interface
-        if (activeNetworkIsVpn) {
-            // Acquire the default network lock since we could be changing global process state
-            defaultNetworkLock.lock();
-
-            // On Lollipop or later, we can bind our process to the underlying interface
-            // to ensure our STUN request goes out on that interface or not at all (which is
-            // preferable to getting a VPN endpoint address back).
-            Network[] networks = connMgr.getAllNetworks();
-            for (Network net : networks) {
-                NetworkCapabilities netCaps = connMgr.getNetworkCapabilities(net);
-                if (netCaps != null) {
-                    if (!netCaps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
-                            !netCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
-                        // This network looks like an underlying multicast-capable transport,
-                        // so let's guess that it's probably where our mDNS response came from.
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                            if (connMgr.bindProcessToNetwork(net)) {
-                                boundToNetwork = true;
-                                break;
-                            }
-                        } else if (ConnectivityManager.setProcessDefaultNetwork(net)) {
-                            boundToNetwork = true;
-                            break;
-                        }
-                    }
-                }
-            }
-
-            // Perform the STUN request if we're not on a VPN or if we bound to a network
-            if (!activeNetworkIsVpn || boundToNetwork) {
-                String stunResolvedAddress = NvConnection.findExternalAddressForMdns("stun.moonlight-stream.org", 3478);
-                if (stunResolvedAddress != null) {
-                    // We don't know for sure what the external port is, so we will have to guess.
-                    // When we contact the PC (if we haven't already), it will update the port.
-                    details.remoteAddress = new ComputerDetails.AddressTuple(stunResolvedAddress, details.guessExternalPort());
-                }
-            }
-
-            // Unbind from the network
-            if (boundToNetwork) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    connMgr.bindProcessToNetwork(null);
-                } else {
-                    ConnectivityManager.setProcessDefaultNetwork(null);
-                }
-            }
-
-            // Unlock the network state
-            if (activeNetworkIsVpn) {
-                defaultNetworkLock.unlock();
-            }
-        }
-    }
-
     private MdnsDiscoveryListener createDiscoveryListener() {
         return new MdnsDiscoveryListener() {
             @Override
@@ -401,13 +355,6 @@ public class ComputerManagerService extends Service {
                 // Populate the computer template with mDNS info
                 if (computer.getLocalAddress() != null) {
                     details.localAddress = new ComputerDetails.AddressTuple(computer.getLocalAddress().getHostAddress(), computer.getPort());
-
-                    // Since we're on the same network, we can use STUN to find
-                    // our WAN address, which is also very likely the WAN address
-                    // of the PC. We can use this later to connect remotely.
-                    if (computer.getLocalAddress() instanceof Inet4Address) {
-                        populateExternalAddress(details);
-                    }
                 }
                 if (computer.getIpv6Address() != null) {
                     details.ipv6Address = new ComputerDetails.AddressTuple(computer.getIpv6Address().getHostAddress(), computer.getPort());
@@ -472,7 +419,7 @@ public class ComputerManagerService extends Service {
 
         // We cannot use runPoll() here because it will attempt to persist the state of the machine
         // in the database, which would be bad because we don't have our pinned cert loaded yet.
-        if (pollComputer(fakeDetails)) {
+        if (pollComputer(fakeDetails, null)) {
             // See if we have record of this PC to pull its pinned cert
             synchronized (pollingTuples) {
                 for (PollingTuple tuple : pollingTuples) {
@@ -485,7 +432,7 @@ public class ComputerManagerService extends Service {
 
             // Poll again, possibly with the pinned cert, to get accurate pairing information.
             // This will insert the host into the database too.
-            runPoll(fakeDetails, true, 0);
+            runPoll(fakeDetails, true, 0, null);
         }
 
         // If the machine is reachable, it was successful
@@ -699,13 +646,35 @@ public class ComputerManagerService extends Service {
         return null;
     }
 
-    private boolean pollComputer(ComputerDetails details) throws InterruptedException {
+    private boolean pollComputer(ComputerDetails details, HostNetwork network) throws InterruptedException {
         // Poll all addresses in parallel to speed up the process
         LimeLog.info("Starting parallel poll for "+details.name+" ("+details.localAddress +", "+details.remoteAddress +", "+details.manualAddress+", "+details.ipv6Address+")");
         ComputerDetails polledDetails = parallelPollPc(details);
+        if (polledDetails == null && network != null && !Thread.currentThread().isInterrupted()) {
+            ComputerDetails.AddressTuple backup = network.fallback(details);
+            if (backup != null && !Thread.currentThread().isInterrupted()) {
+                ComputerDetails viaVpn = tryPollIp(details, backup);
+                // UUID is checked in tryPollIp. Never accept HTTP fallback for a discovered VPN peer.
+                if (viaVpn != null && viaVpn.authenticatedServerInfo &&
+                        viaVpn.pairState == PairingManager.PairState.PAIRED) {
+                    viaVpn.activeAddress = backup;
+                    polledDetails = viaVpn;
+                }
+                network.recoveryResult(polledDetails != null);
+            }
+        }
         LimeLog.info("Parallel poll for "+details.name+" returned address: "+details.activeAddress);
 
         if (polledDetails != null) {
+            // A successful paired HTTPS poll via a DDNS name gives us the peer IP directly.
+            // Keep the original name in manualAddress for the next change.
+            ComputerDetails.AddressTuple manual = details.manualAddress;
+            if (manual != null && manual.equals(polledDetails.activeAddress) &&
+                    polledDetails.authenticatedServerInfo && !polledDetails.hostSuppliedAddress &&
+                    polledDetails.pairState == PairingManager.PairState.PAIRED &&
+                    AddressRefresh.isDnsName(manual.address) && AddressRefresh.isPublic(polledDetails.serverInfoPeer)) {
+                polledDetails.remoteAddress = new ComputerDetails.AddressTuple(polledDetails.serverInfoPeer, manual.port);
+            }
             details.update(polledDetails);
             return true;
         }

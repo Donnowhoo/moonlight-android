@@ -107,6 +107,23 @@ public class ComputerDatabaseManager {
                 address.getString(AddressFields.ADDRESS), address.getInt(AddressFields.PORT));
     }
 
+    // The worker may have been stopped, the host deleted or its certificate replaced during STUN.
+    // Merge just the address into the current record and never recreate a deleted PC.
+    public boolean saveLearnedAddress(ComputerDetails observed, ComputerDetails.AddressTuple remote) {
+        computerDb.beginTransaction();
+        try {
+            ComputerDetails current = getComputerByUUID(observed.uuid);
+            if (current == null || observed.serverCert == null || !observed.serverCert.equals(current.serverCert) ||
+                    !java.util.Objects.equals(current.remoteAddress, observed.remoteAddress)) return false;
+            current.remoteAddress = remote;
+            if (!updateComputer(current)) return false;
+            computerDb.setTransactionSuccessful();
+            return true;
+        } finally {
+            computerDb.endTransaction();
+        }
+    }
+
     public boolean updateComputer(ComputerDetails details) {
         ContentValues values = new ContentValues();
         values.put(COMPUTER_UUID_COLUMN_NAME, details.uuid);
