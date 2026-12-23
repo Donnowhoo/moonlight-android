@@ -3,6 +3,34 @@ package com.limelight.computers;
 /** Per foreground poller. Deadlines use a monotonic clock. */
 final class AddressRefresh {
     private long nextLookup;
+    private long nextRecovery;
+    private Object network;
+
+    // A Network identity (not a subnet string) distinguishes different Wi-Fi networks
+    // even when both routers use the same private addresses.
+    boolean beginPoll(Object current) {
+        if (sameNetwork(current)) return false;
+        network = current;
+        nextLookup = 0;
+        nextRecovery = 0;
+        return true;
+    }
+
+    boolean sameNetwork(Object current) {
+        return java.util.Objects.equals(network, current);
+    }
+
+    boolean recoveryDue(long now) {
+        return now >= nextRecovery;
+    }
+
+    void recoveryAttempt(long now) {
+        nextRecovery = now + 15_000;
+    }
+
+    void recoverySucceeded() {
+        nextRecovery = 0;
+    }
 
     boolean due(long now) {
         return now >= nextLookup;

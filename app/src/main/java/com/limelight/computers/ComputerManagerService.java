@@ -192,7 +192,7 @@ public class ComputerManagerService extends Service {
         String address = network.discover(active.address);
         if (address == null || Thread.currentThread().isInterrupted()) return;
         synchronized (tuple.networkLock) {
-            if (!pollingActive || tuple.thread != Thread.currentThread() ||
+            if (!pollingActive || tuple.thread != Thread.currentThread() || !network.currentPoll() ||
                     pc.state != ComputerDetails.State.ONLINE || !active.equals(pc.activeAddress) ||
                     pc.hostSuppliedAddress || !pc.authenticatedServerInfo ||
                     pc.pairState != PairingManager.PairState.PAIRED || !java.util.Objects.equals(certificate, pc.serverCert) ||
@@ -475,11 +475,12 @@ public class ComputerManagerService extends Service {
     }
 
     private boolean getLocalDatabaseReference() {
-        if (dbRefCount.get() == 0) {
-            return false;
-        }
-
-        dbRefCount.incrementAndGet();
+        // Do not resurrect a database that was closed while STUN was outstanding.
+        int count;
+        do {
+            count = dbRefCount.get();
+            if (count == 0) return false;
+        } while (!dbRefCount.compareAndSet(count, count + 1));
         return true;
     }
 
@@ -518,8 +519,9 @@ public class ComputerManagerService extends Service {
             }
 
             return newDetails;
-        } catch (XmlPullParserException e) {
-            e.printStackTrace();
+        } catch (XmlPullParserException | IllegalArgumentException | SecurityException e) {
+            // A malformed response or a network that went away invalidates only this route.
+            LimeLog.warning("Host lookup failed: " + e.getClass().getSimpleName());
             return null;
         } catch (IOException e) {
             return null;
@@ -558,13 +560,15 @@ public class ComputerManagerService extends Service {
         tuple.pollingThread = new Thread() {
             @Override
             public void run() {
-                ComputerDetails details = tryPollIp(tuple.existingDetails, tuple.address);
-
-                synchronized (tuple) {
-                    tuple.complete = true; // Done
-                    tuple.returnedDetails = details; // Polling result
-
-                    tuple.notify();
+                ComputerDetails result = null;
+                try {
+                    result = tryPollIp(tuple.existingDetails, tuple.address);
+                } finally {
+                    synchronized (tuple) {
+                        tuple.returnedDetails = result;
+                        tuple.complete = true;
+                        tuple.notifyAll();
+                    }
                 }
             }
         };
@@ -648,7 +652,7 @@ public class ComputerManagerService extends Service {
 
     private boolean pollComputer(ComputerDetails details, HostNetwork network) throws InterruptedException {
         // Poll all addresses in parallel to speed up the process
-        LimeLog.info("Starting parallel poll for "+details.name+" ("+details.localAddress +", "+details.remoteAddress +", "+details.manualAddress+", "+details.ipv6Address+")");
+        if (network != null) network.beginPoll();
         ComputerDetails polledDetails = parallelPollPc(details);
         if (polledDetails == null && network != null && !Thread.currentThread().isInterrupted()) {
             ComputerDetails.AddressTuple backup = network.fallback(details);
@@ -663,7 +667,9 @@ public class ComputerManagerService extends Service {
                 network.recoveryResult(polledDetails != null);
             }
         }
-        LimeLog.info("Parallel poll for "+details.name+" returned address: "+details.activeAddress);
+        // A reply from the previous Wi-Fi must not update the new network's host record.
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        if (network != null && !network.currentPoll()) return false;
 
         if (polledDetails != null) {
             // A successful paired HTTPS poll via a DDNS name gives us the peer IP directly.

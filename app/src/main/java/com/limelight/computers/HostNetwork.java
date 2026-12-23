@@ -20,12 +20,27 @@ import java.net.InetAddress;
 final class HostNetwork {
     private final ConnectivityManager manager;
     private final AddressRefresh refresh = new AddressRefresh();
-    private long nextRecovery;
-    private Network tailNetwork;
     private String tailAddress;
 
     HostNetwork(Context context) {
         manager = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+    }
+
+    void beginPoll() {
+        if (refresh.beginPoll(snapshot())) tailAddress = null;
+    }
+
+    boolean currentPoll() {
+        return !Thread.currentThread().isInterrupted() && refresh.sameNetwork(snapshot());
+    }
+
+    private Network snapshot() {
+        try {
+            return activeNetwork();
+        } catch (RuntimeException ignored) {
+            // Network information may disappear during a handover.
+            return null;
+        }
     }
 
     @SuppressWarnings("deprecation")
@@ -65,7 +80,7 @@ final class HostNetwork {
         if (!refresh.due(now) || !AddressRefresh.isLan(peer)) return null;
         try {
             Network before = directLan(peer);
-            if (before != null) {
+            if (before != null && refresh.sameNetwork(before)) {
                 String ip = NvConnection.findExternalAddressForMdns("stun.moonlight-stream.org", 3478);
                 return refresh.finish(now, !Thread.currentThread().isInterrupted() &&
                         before.equals(directLan(peer)), ip);
@@ -92,16 +107,14 @@ final class HostNetwork {
 
     ComputerDetails.AddressTuple fallback(ComputerDetails pc) {
         long now = SystemClock.elapsedRealtime();
-        if (pc.serverCert == null || now < nextRecovery || !AddressRefresh.machineName(pc.name)) {
+        if (pc.serverCert == null || !refresh.recoveryDue(now) || !AddressRefresh.machineName(pc.name)) {
             return null;
         }
         try {
             Network network = tailnet();
-            if (network == null) return null;
-            nextRecovery = now + 15_000;
-            if (!network.equals(tailNetwork) || tailAddress == null) {
-                tailNetwork = network;
-                tailAddress = null;
+            if (network == null || !refresh.sameNetwork(network)) return null;
+            refresh.recoveryAttempt(now);
+            if (tailAddress == null) {
                 for (InetAddress a : network.getAllByName(pc.name)) {
                     if (AddressRefresh.tailIp(a.getHostAddress())) {
                         tailAddress = a.getHostAddress();
@@ -120,7 +133,7 @@ final class HostNetwork {
     }
 
     void recoveryResult(boolean success) {
-        if (success) nextRecovery = 0;
+        if (success) refresh.recoverySucceeded();
         else tailAddress = null;
     }
 }
