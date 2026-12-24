@@ -155,7 +155,7 @@ public final class FingerGestureController {
             }
 
             public void scroll(float dy, long time, long elapsed) {
-                scroll.sample(time, dy);
+                scroll.sample(time, dy, elapsed);
                 requestFrame();
             }
 
