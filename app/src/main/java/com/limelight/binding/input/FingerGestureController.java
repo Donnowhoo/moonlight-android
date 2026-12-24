@@ -15,7 +15,7 @@ import com.limelight.preferences.PreferenceConfiguration;
 
 /** Finger-only Android adapter. Native pen/eraser events never enter this controller. */
 public final class FingerGestureController {
-    public interface Host { boolean canSend(); void keyboard(); }
+    public interface Host { boolean canSend(); void keyboard(); void confirmDisconnect(); }
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final FingerGesturePolicy livePolicy;
     private FingerGesturePolicy policy;
@@ -169,6 +169,9 @@ public final class FingerGestureController {
             }
 
             public void keyboard() { shortcuts.releaseAll(); host.keyboard(); }
+            public void confirmDisconnect() {
+                if (host.canSend()) host.confirmDisconnect();
+            }
         }, density, slop);
     }
 
@@ -213,6 +216,7 @@ public final class FingerGestureController {
         public void point(float x, float y, float dx, float dy) { result("↗"); }
         public void rightClick(float x, float y) { result("R"); }
         public void keyboard() { result("⌨"); }
+        public void confirmDisconnect() { result("4 × 2"); }
         public void edit(int key) { result("Ctrl+" + (char)key); }
         public void beginDrag(int button, float x, float y) { result(button == 1 ? "L ↔" : "M ↔"); }
         public void moveDrag(float dx, float dy) {}

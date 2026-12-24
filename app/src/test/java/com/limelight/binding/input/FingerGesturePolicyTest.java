@@ -22,9 +22,68 @@ public class FingerGesturePolicyTest {
         public void scroll(float dy, long time, long elapsed) { scrolled+=dy; events.add("scroll"); }
         public void rightClick(float x, float y) { targetX=x; targetY=y; events.add("right"); }
         public void keyboard() { events.add("keyboard"); }
+        public void confirmDisconnect() { events.add("confirm"); }
     };
     private FingerGesturePolicy policy = new FingerGesturePolicy(sink, 1, 8);
     private void down(int id, float x, float y, long t) { policy.down(id, x, y, t); }
+    private void fourDown(long t, float x, int join) {
+        down(7,x,80,t); down(2,x+40,80,t+8);
+        down(6,x+80,80,t+17); down(0,x+120,80,t+join);
+    }
+    private void fourUp(long t) {
+        policy.up(6,t-21); policy.up(7,t-12); policy.up(0,t-5); policy.up(2,t);
+    }
+    private void four(long t) { fourDown(t,0,30); fourUp(t+85); }
+
+    @Test public void twoQuickFourFingerTapsConfirmOnceOnlyAfterFinalLift() {
+        four(0);
+        fourDown(180,10,60);
+        move(250,0,131,82,7,11,80,6,90,77,2,49,80);
+        policy.up(0,260); policy.up(6,265); policy.up(7,270);
+        assertTrue(events.isEmpty());
+        policy.up(2,275); four(350);
+        assertEquals(List.of("confirm"), events);
+        assertFalse(policy.hasContacts());
+        assertEquals(0,policy.decisionTime());
+    }
+    @Test public void fourTapBoundariesAndInterruption() {
+        for (int i=0;i<9;i++) {
+            policy.cancel(); events.clear();
+            four(0);
+            if (i==1) policy.cancel();
+            long start = i==2 ? 436 : 435;
+            fourDown(start, i==3 ? 73 : 72, i==4 ? 151 : 150);
+            if (i==5) move(start+160,7,81,80);
+            if (i==6) down(12,111,80,start+160);
+            if (i==7) { policy.up(6,start+160); down(6,152,80,start+175); }
+            fourUp(start+(i==8?301:300));
+            if (i==6) policy.up(12,start+310);
+            assertEquals("case " + i, i==0 ? List.of("confirm") : List.of(), events);
+        }
+    }
+    @Test public void ordinaryGesturesBreakFourTapSequence() {
+        four(0);
+        down(1,0,0,150); policy.up(1,190);
+        four(240);
+        down(1,0,0,420); down(2,40,0,430); down(3,80,0,440);
+        policy.up(2,450); policy.up(1,455); policy.up(3,460);
+        four(500);
+        assertEquals(List.of("tap","keyboard"),events);
+    }
+    @Test public void lateFourthFingerCannotConvertAnExistingDragOrScroll() {
+        four(0);
+        down(7,0,80,190); down(2,40,80,195);
+        move(200,7,0,80,2,70,80);
+        down(6,80,80,220); down(0,120,80,230); fourUp(280);
+        four(310);
+        assertEquals(List.of("down1","move","up1"),events);
+        move(440,7,0,80);
+        down(7,0,80,460); down(2,40,80,465);
+        move(480,7,0,120,2,40,120);
+        down(6,80,80,495); down(0,120,80,505); fourUp(545);
+        four(590);
+        assertEquals(List.of("down1","move","up1","scroll"),events);
+    }
     private void move(long t, float... points) {
         int n = points.length / 3; int[] ids = new int[n]; float[] x = new float[n], y = new float[n];
         for (int i=0;i<n;i++) { ids[i]=(int)points[i*3]; x[i]=points[i*3+1]; y[i]=points[i*3+2]; }

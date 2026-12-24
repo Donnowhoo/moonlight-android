@@ -16,11 +16,12 @@ public final class FingerGesturePolicy {
         void edit(int key);
         void rightClick(float x, float y);
         void keyboard();
+        void confirmDisconnect();
     }
 
     private static final int JOIN_MS = 150;
     private static final int SCROLL_GRACE_MS = 90;
-    private enum Mode { IDLE, ONE, POINTING, PAIR, SCROLL, DRAG, HELD, RESUME, THREE, EDIT, MIDDLE, THREE_END, SUPPRESSED }
+    private enum Mode { IDLE, ONE, POINTING, PAIR, SCROLL, DRAG, HELD, RESUME, THREE, EDIT, MIDDLE, THREE_END, FOUR, SUPPRESSED }
 
     private static final class Point {
         float x, y, startX, startY, maxTravel;
@@ -62,12 +63,17 @@ public final class FingerGesturePolicy {
     private long threeStarted, deadline;
     private boolean scrollCandidate, threeTap, pendingStroke;
     private float strokeX, strokeY;
+    private final float fourTapRadius;
+    private long firstDown, fourUp;
+    private boolean chordPossible, fourArmed;
+    private float chordX, chordY, previousX, previousY;
 
     public FingerGesturePolicy(Output output, float density, int systemTouchSlop) {
         this.output = output;
         slop = Math.max(8 * Math.max(0.1f, density), systemTouchSlop);
         dragThreshold = 1.5f * slop;
         editDistance = 48 * Math.max(0.1f, density);
+        fourTapRadius = 72 * Math.max(0.1f, density);
     }
 
     private static float distance(float x, float y) {
@@ -94,19 +100,34 @@ public final class FingerGesturePolicy {
         points.put(id, new Point(x, y, time));
         deadline = 0;
         if (points.size() == 1) {
+            firstDown = time;
+            chordPossible = true;
+            if (time < fourUp || time - fourUp > 350) fourArmed = false;
             mode = Mode.ONE;
             primaryId = id;
             cursorX = lastX = x;
             cursorY = lastY = y;
             return;
         }
-        if (mode == Mode.SUPPRESSED || mode == Mode.THREE_END) return;
-        if (points.size() > 3) {
-            endDrag(false);
+        if (mode == Mode.FOUR || points.size() > 4) {
+            // Any replacement contact during release, or a fifth finger.
             mode = Mode.SUPPRESSED;
+            fourArmed = false;
+            return;
+        }
+        if (mode == Mode.SUPPRESSED || mode == Mode.THREE_END) return;
+        if (time - firstDown > JOIN_MS || time < firstDown) chordPossible = false;
+        if (points.size() == 4) {
+            endDrag(false);
+            if (mode == Mode.THREE && chordPossible && threeTap) {
+                chordX = center(true);
+                chordY = center(false);
+                mode = Mode.FOUR;
+            } else mode = Mode.SUPPRESSED;
             return;
         }
         if (points.size() == 3) {
+            if (mode != Mode.PAIR) chordPossible = false;
             endDrag(false);
             mode = Mode.THREE;
             threeStarted = time;
@@ -118,6 +139,7 @@ public final class FingerGesturePolicy {
         }
 
         secondaryId = id;
+        if (mode != Mode.ONE) chordPossible = false;
         if (mode == Mode.HELD) {
             // Start a fresh relative stroke anywhere without repositioning or pressing again.
             mode = Mode.RESUME;
@@ -138,7 +160,10 @@ public final class FingerGesturePolicy {
     private void sample(int[] ids, float[] x, float[] y) {
         for (int i = 0; i < ids.length; i++) {
             Point p = points.get(ids[i]);
-            if (p != null) p.move(x[i], y[i]);
+            if (p != null) {
+                p.move(x[i], y[i]);
+                if (p.maxTravel > slop) chordPossible = false;
+            }
         }
     }
 
@@ -298,6 +323,23 @@ public final class FingerGesturePolicy {
         Point p = points.get(id);
         if (p == null) return;
         deadline = 0;
+        if (mode == Mode.FOUR) {
+            // Do not reinterpret the remaining fingers as keyboard, clicks or drags.
+            points.remove(id);
+            if (time < firstDown || time - firstDown > 300) chordPossible = false;
+            if (points.isEmpty()) {
+                mode = Mode.IDLE;
+                boolean confirm = chordPossible && fourArmed &&
+                        distance(chordX - previousX, chordY - previousY) <= fourTapRadius;
+                fourArmed = chordPossible && !confirm;
+                previousX = chordX;
+                previousY = chordY;
+                fourUp = time;
+                if (confirm) output.confirmDisconnect();
+            }
+            return;
+        }
+        fourArmed = chordPossible = false;
         if (mode == Mode.ONE && p.maxTravel <= slop && time - p.downTime <= 250) {
             output.tap(p.startX, p.startY, p.downTime, time);
         } else if (holdingLeft()) {
@@ -344,6 +386,7 @@ public final class FingerGesturePolicy {
     public void cancel() {
         endDrag(false);
         points.clear();
+        fourArmed = chordPossible = false;
         mode = Mode.IDLE;
         deadline = 0;
         threeTap = false;

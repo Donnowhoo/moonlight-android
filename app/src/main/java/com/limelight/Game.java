@@ -142,6 +142,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private ShortcutController shortcuts;
     private ShortcutBar shortcutBar;
     private FingerGestureController fingerGestures;
+    private android.app.AlertDialog disconnectPrompt;
     private boolean shortcutFocused = true;
     private boolean cursorVisible = false;
     private boolean waitingForAllModifiersUp = false;
@@ -534,6 +535,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     new FingerGestureController.Host() {
                         public boolean canSend() { return connected && grabbedInput && shortcutFocused && !isHidingOverlays; }
                         public void keyboard() { toggleKeyboard(); }
+                        public void confirmDisconnect() { showDisconnectPrompt(); }
                     });
         }
         if (prefConfig.shortcutBar) {
@@ -1137,8 +1139,36 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         inputCaptureProvider.destroy();
     }
 
+    private void showDisconnectPrompt() {
+        if (disconnectPrompt != null || !connected || !shortcutFocused || !grabbedInput ||
+                isHidingOverlays || isFinishing() || isDestroyed()) return;
+        releaseShortcutInput();
+        disconnectPrompt = new android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.touch_disconnect_title)
+                .setMessage(R.string.touch_disconnect_message)
+                .setNegativeButton(R.string.applist_menu_cancel, null)
+                .setPositiveButton(R.string.touch_disconnect_button, (dialog, which) -> {
+                    if (dialog == disconnectPrompt && connected && !isFinishing() && !isDestroyed()) {
+                        finish(); // Same local session cleanup as Ctrl+Alt+Shift+Q.
+                    }
+                })
+                .create();
+        disconnectPrompt.setOnDismissListener(dialog -> {
+            if (dialog == disconnectPrompt) disconnectPrompt = null;
+        });
+        disconnectPrompt.show();
+    }
+
+    private void dismissDisconnectPrompt() {
+        if (disconnectPrompt != null) {
+            disconnectPrompt.dismiss();
+            disconnectPrompt = null;
+        }
+    }
+
     @Override
     protected void onPause() {
+        dismissDisconnectPrompt();
         if (isFinishing()) {
             // Stop any further input device notifications before we lose focus (and pointer capture)
             if (controllerHandler != null) {
@@ -2406,6 +2436,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private void stopConnection() {
+        dismissDisconnectPrompt();
         releaseShortcutInput();
         if (connected) {
             connected = false;
