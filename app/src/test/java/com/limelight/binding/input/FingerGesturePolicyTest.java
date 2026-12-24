@@ -314,4 +314,61 @@ public class FingerGesturePolicyTest {
         policy.up(3,510);
         assertEquals(List.of("down2","move","up2"), events);
     }
+
+    @Test public void steadyStrokeIgnoresSidewaysAnchorDriftAndRollOff() {
+        for (int sign : new int[]{-1,1}) for (int drift = 0; drift <= 8; drift++) {
+            policy = new FingerGesturePolicy(sink, 2, 16);
+            events.clear();
+            movedX = movedY = 0;
+            down(9,400,300,0); down(1,850,300,12);
+            for (int i=1; i<=3; ++i)
+                move(12+i*8, 1,850,300+sign*i*16, 9,400+drift,300);
+            assertEquals(List.of("down1","move"),events);
+            assertEquals(400,targetX,0);
+            assertEquals(0,policy.decisionTime());
+            policy.contactChange(new int[]{9,1}, new float[]{400,920},new float[]{300,180});
+            policy.up(1,45);
+            policy.decide(60000);
+            down(7,1500,600,61000);
+            for (int i=1;i<=3;i++) move(61000+8*i,9,400,300,7,1500+sign*i,600);
+            policy.up(9,61030); policy.up(7,61033);
+            assertEquals(List.of("down1","move","move","up1"),events);
+            assertEquals(3*sign,movedX,0); assertEquals(48*sign,movedY,0);
+        }
+    }
+
+    @Test public void intentionalSlowStrokeAndNoisyRightTapStaySeparate() {
+        down(9,400,300,0); down(3,800,300,200);
+        for(int i=0;i<20;i++) move(202+i*8,3,800+(i%2==0?6:-6),300,9,400,300);
+        policy.up(3,370);
+        assertEquals(List.of("right"),events);
+        down(8,500,400,501);
+        for(int i=1;i<=7;i++) move(501+8*i,9,400,300,8,500+0.5f*i,400);
+        policy.cancel(); policy.cancel();
+        assertEquals(List.of("right","down1","move","up1"),events);
+        assertEquals(3.5f,movedX,0);
+    }
+
+    @Test public void singleWanderingFingerCannotGrabMiddleDrag() {
+        down(1,0,0,0);down(2,100,0,10);down(3,200,0,20);
+        move(57,1,0,42,2,100,0,3,200,0);
+        policy.up(3,90);policy.up(2,100);policy.up(1,110);
+        assertTrue(events.isEmpty());
+        down(1,0,0,200);down(2,100,0,210);down(3,200,0,220);
+        move(237,1,0,9,2,100,0,3,200,0);
+        move(246,1,0,1,2,100,0,3,200,0);
+        policy.up(1,263);policy.up(2,270);policy.up(3,280);
+        assertEquals(List.of("keyboard"),events);
+    }
+
+    @Test public void delayedParallelScrollWinsAndClearsDragDeadline() {
+        down(1,0,0,0); down(2,100,0,10);
+        move(20,1,0,2,2,100,9);
+        move(28,1,0,3,2,100,16);
+        assertTrue(policy.decisionTime() > 28);
+        move(34,1,0,10,2,100,20);
+        assertEquals(0,policy.decisionTime());
+        policy.decide(1000);
+        assertEquals(List.of("scroll"),events);
+    }
 }
