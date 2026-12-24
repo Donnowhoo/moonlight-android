@@ -21,7 +21,7 @@ final class KineticScroll {
 
     KineticScroll(int percent, float density, int minimum, int maximum, Fling motor) {
         this.density = Math.max(0.1f, density);
-        scale = 120.0 / (48 * this.density) * Math.max(50, Math.min(200, percent)) / 100;
+        scale = 2.5 * Math.max(50, Math.min(200, percent)) / 100;
         this.minimum = minimum;
         this.maximum = maximum;
         this.motor = motor;
@@ -54,7 +54,10 @@ final class KineticScroll {
         }
         tracking = true;
         segment += dy;
-        double weighted = segment * gain(segment / density / segmentMs);
+        // Convert the distance first. Pre-scaling the wheel factor by a
+        // fractional density can truncate a complete 120-unit step to 119.
+        double dp = segment / density;
+        double weighted = dp * gain(dp / segmentMs);
         units += (weighted - weightedSegment) * scale;
         weightedSegment = weighted;
         if (direction == 0 || Math.abs(dy) >= 1) direction = dy;
@@ -82,7 +85,7 @@ final class KineticScroll {
                 return 0;
             }
             int y = motor.position();
-            units += (y - previousY) * flingScale;
+            units += (y - previousY) / density * flingScale;
             previousY = y;
             previousFrame = now;
         }

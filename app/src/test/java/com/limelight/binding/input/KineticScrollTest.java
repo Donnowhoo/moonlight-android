@@ -35,7 +35,7 @@ public class KineticScrollTest {
     }
     @Test public void preciseMovementIsLinearAndDensityIndependent() {
         for (int p : new int[]{50,100,200}) {
-            for (float d : new float[]{1,2,3}) {
+            for (float d : new float[]{1,2,2.625f,3}) {
                 KineticScroll s = new KineticScroll(p,d,50,8000,new Motor());
                 s.sample(100,48*d,100);
                 assertEquals(120*p/100, s.frame(100));
@@ -43,6 +43,16 @@ public class KineticScrollTest {
                 assertEquals(120*p/100, s.frame(200));
                 assertFalse(s.active());
             }
+        }
+    }
+    @Test public void fractionalDensityDoesNotDelayAWholeWheelStep() {
+        // A 420 dpi screen maps 48 dp to exactly 126 physical pixels.
+        for (int sign : new int[]{-1,1}) {
+            KineticScroll s = new KineticScroll(100,2.625f,50,21000,new Motor());
+            s.sample(96,sign*126,96);
+            assertEquals(sign*120, s.frame(96));
+            s.sample(120,sign*126,24);
+            assertEquals(sign*171, s.frame(120));
         }
     }
     @Test public void pausedOrCancelledStrokeCannotRestart() {
